@@ -1,39 +1,27 @@
+# Core
+PyQt5>=5.15
 python-dotenv
-wmi
-dotenv
-cohere
-groq
-AppOpener
-pywhatkit
-bs4
-pillow
-rich
-requests
-keyboard
-google-search-results
-selenium
-mtranslate
-pygame
-edge-tts
-PyQt5
-PyQtChart
-webdriver-manager
-asyncio
 psutil
 numpy
-pandas
-matplotlib
-ultralytics
-opencv-python
-pytesseract
-pyautogui
+requests
+Pillow
+groq
+# Voice
 SpeechRecognition
 PyAudio
-
-
-
-# Make a Virtual Environment before running this below code.
-
-# .\.venv\Scripts\activate  # Activate the virtual environment before running the below command.
-
-# pip install -r .\requirements.txt
+edge-tts
+pygame
+mtranslate
+# Search / media / automation
+google-search-results
+pywhatkit
+pyautogui
+keyboard
+AppOpener; sys_platform == "win32"
+wmi; sys_platform == "win32"
+pycaw; sys_platform == "win32"
+comtypes; sys_platform == "win32"
+# Optional (uncomment to enable)
+# screen-brightness-control   # brightness on external monitors
+# pyttsx3                      # offline voice fallback
+# pvporcupine pvrecorder       # offline wake word (needs PORCUPINE_ACCESS_KEY)

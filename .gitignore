@@ -11,6 +11,7 @@ ENV/
 
 # Local secrets
 .env
+.env-1
 .env.*
 !.env.example
 
@@ -22,3 +23,6 @@ Thumbs.db
 
 # Logs
 *.log
+# Runtime data
+Data/Logs/
+Data/speech.mp3

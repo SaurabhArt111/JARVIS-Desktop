@@ -1,382 +1,176 @@
 # -*- coding: utf-8 -*-
+"""JARVIS / NULL - voice & text desktop assistant.
+
+Run:  python main.py          (add --hidden to start in the tray)
+"""
 import os
 import sys
+import traceback
+from pathlib import Path
 
-# Fix Windows console encoding for emoji support
+ROOT = Path(__file__).resolve().parent
+os.chdir(ROOT)
+sys.path.insert(0, str(ROOT))
+
 if sys.platform == "win32":
-    os.environ["PYTHONIOENCODING"] = "utf-8"
-    import io
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')
-
-from Frontend.GUI.GUI_main import (GraphicalUserInterface, SetAssistantStatus, ShowTextToScreen, TempDirectoryPath, 
-                          SetMicrophoneStatus, AnswerModifier, QueryModifier, GetMicrophoneStatus, GetAssistantStatus)
-from Backend.Model import FirstLayerDMM
-from Backend.WhatsappMessage import send_whatsapp_message
-from Backend.TelegramMessage import send_telegram_message
-from Backend.RealtimeSearchEngine import RealtimeSearchEngine
-from Backend.Automation import Automation
-from Backend.SpeechToText import SpeechToText
-from Backend.Chatbot import ChatBot
-from Backend.TextToSpeech import TextTOSpeech as TextToSpeech
-from Backend.Emoji import EmojiManager
-from dotenv import dotenv_values
-from asyncio import run
-from time import sleep
-import subprocess
-import threading
-import asyncio
-import time
-import json
-import os
-
-env_vars = dotenv_values(".env")
-Username = env_vars.get("Username")
-Assistantname = env_vars.get("Assistantname")
-
-# Defaut Message in chat section.
-DefaultMessage = f'''
-{Assistantname} : Welcome {Username}. I'm {Assistantname}?
-{Username} : Hello {Assistantname}, Tell me about you?'''
-subprocesses = []
-
-# Functions for Automation.
-Functions = ["open", "close", "play", "system", "content", "extract text", 
-             "google search", "reminder", "youtube search", 
-             "send message to", "telegram to", "whatsapp to"]
-
-# Function to show default chat if no chats are available.
-def ShowDefaultChatIfNoChats():
-    File = open(r'Data\ChatLog\ChatLog.json', "r", encoding='utf-8')
-    if len(File.read()) < 5:
-        with open(TempDirectoryPath('Database.data'), 'w', encoding='utf-8') as file:
-            file.write("")
-        with open(TempDirectoryPath('Responses.data'), 'w', encoding='utf-8') as file:
-            file.write(DefaultMessage)
-
-# Function to read chatlog.json file.
-def ReadChatLogJson():
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     try:
-        with open(os.path.join("Data", "ChatLog", "ChatLog.json"), "r", encoding="utf-8") as file:
-            return json.load(file)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return []
+        sys.stdout.reconfigure(encoding="utf-8"); sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
 
-# Function to write chatlog.json file.
-def ChatLogIntegration():
-    json_data = ReadChatLogJson()
-    formatted_chatlog = ""
-    for entry in json_data:
-        if entry["role"] == "user":
-            formatted_chatlog += f"User: {entry['content']}\n"
-        elif entry["role"] == "assistant":
-            formatted_chatlog += f"Assistant: {entry['content']}\n"
-    formatted_chatlog = formatted_chatlog.replace("User", Username + " ")
-    formatted_chatlog = formatted_chatlog.replace("Assistant", Assistantname + " ")
+os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtGui import QIcon
+from PyQt5.QtWidgets import QAction, QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
-    with open(TempDirectoryPath('Database.data'), 'w', encoding='utf-8') as file:
-        file.write(AnswerModifier(formatted_chatlog))
+from Backend import Config
+from Backend.Config import GRAPHICS_DIR, log
 
-# Function to Show chat on GUI.
-def ShowChatsOnGUI():
-    File = open(TempDirectoryPath('Database.data'),"r", encoding='utf-8')
-    Data = File.read()
-    if len(str(Data)) > 0:
-        lines = Data.split('\n')
-        result = '\n'.join(lines)
-        File.close()
-        File = open(TempDirectoryPath('Responses.data'),"w", encoding='utf-8')
-        File.write(result)
-        File.close()
 
-# Function to run chatbot.
-async def optimized_decision(query):
-    try:
-        SetAssistantStatus("Thinking...")
-        query_final = QueryModifier(query.replace("general ", ""))
-        
+def _excepthook(t, v, tb):
+    log.error("Unhandled error:\n%s", "".join(traceback.format_exception(t, v, tb)))
+
+
+sys.excepthook = _excepthook
+
+
+class Runtime:
+    """Owns hotkeys, the wake-word listener, the tray icon and signal wiring."""
+
+    def __init__(self, app):
+        from Backend.Engine import Engine
+        from Backend.Wake import WakeListener
+        from Frontend.GUI import theme
+        from Frontend.GUI.island import DynamicIsland
+        from Frontend.GUI.main_window import MainWindow
+
+        self.app = app
+        theme.apply(Config.get("Theme"), Config.get("FontSize"))
+        app.setStyleSheet(theme.stylesheet())
+        app.setFont(theme.font())
+
+        self.engine = Engine()
+        self.win = MainWindow(self.engine)
+        self.island = DynamicIsland(self.engine)
+        self._hk = []
+
+        e, w, i = self.engine, self.win, self.island
+        w.micRequested.connect(e.activate)
+        w.commandRequested.connect(lambda t: e.submit(t, "text"))
+        w.quietCommand.connect(lambda t: e.submit(t, "text", echo=False))
+        w.settingsApplied.connect(self.reload)
+        w.islandToggled.connect(lambda on: i.reload_settings())
+        i.submitText.connect(lambda t: e.submit(t, "text"))
+        i.micRequested.connect(e.activate)
+        i.stopRequested.connect(e.stop_speaking)
+        i.openChatRequested.connect(self.show_chat)
+        i.snoozeRequested.connect(self.snooze)
+        e.hotkeyTriggered.connect(lambda: e.activate())
+        e.wakeTriggered.connect(lambda cmd: e.activate(cmd))
+        e.stateChanged.connect(self._tray_state)
+
+        self.wake = WakeListener(on_wake=lambda cmd: e.wakeTriggered.emit(cmd), is_busy=e.is_busy,
+                                 on_status=lambda s: e.wakeStatus.emit(s))
+        self._tray()
+        self.reload()
+        if not ("--hidden" in sys.argv or Config.flag("StartMinimized", False)):
+            self.win.show()
+        QTimer.singleShot(1200, self._greet)
+
+    # ----------------------------------------------------------- tray
+    def _tray(self):
+        icon_path = GRAPHICS_DIR / "Jarvis.png"
+        self.tray = QSystemTrayIcon(QIcon(str(icon_path)) if icon_path.exists() else self.app.windowIcon(), self.app)
+        m = QMenu()
+        for text, fn in (("Open HUD", self.show_main), ("Listen now", lambda: self.engine.activate()),
+                         ("Type to Jarvis", self.island.toggle_input), ("Toggle Dynamic Island", self._toggle_island)):
+            a = QAction(text, m); a.triggered.connect(lambda _=False, f=fn: f()); m.addAction(a)
+        m.addSeparator()
+        q = QAction("Quit", m); q.triggered.connect(self.quit); m.addAction(q)
+        self._menu = m
+        self.tray.setContextMenu(m)
+        self.tray.setToolTip(f"{Config.assistant_name()} - ready")
+        self.tray.activated.connect(lambda r: self.show_main() if r in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) else None)
+        self.tray.show()
+        self.app.setQuitOnLastWindowClosed(False)
+
+    def _tray_state(self, s):
+        self.tray.setToolTip(f"{Config.assistant_name()} - {s}")
+
+    def show_main(self):
+        self.win.showNormal(); self.win.raise_(); self.win.activateWindow()
+
+    def show_chat(self):
+        self.show_main(); self.win.go(1)
+
+    def _toggle_island(self):
+        on = not Config.flag("IslandEnabled", True)
+        Config.save({"IslandEnabled": "On" if on else "Off"})
+        self.win.title.island.setChecked(on)
+        self.island.reload_settings()
+
+    def snooze(self, text, minutes):
+        import datetime as dt
+        self.engine.scheduler.add_reminder(dt.datetime.now() + dt.timedelta(minutes=minutes), text)
+
+    # ------------------------------------------------- hotkeys & wake
+    def reload(self):
+        self.island.reload_settings()
+        self.engine.reload_config()
+        self.win.home.set_hint()
+        self._register_hotkeys()
+        self.wake.stop()
+        self.wake = type(self.wake)(on_wake=lambda cmd: self.engine.wakeTriggered.emit(cmd), is_busy=self.engine.is_busy,
+                                    on_status=lambda s: self.engine.wakeStatus.emit(s))
+        QTimer.singleShot(300, self.wake.start)
+
+    def _register_hotkeys(self):
         try:
-            # Process response in background without blocking
-            response_task = asyncio.create_task(asyncio.to_thread(ChatBot, query_final))
-            result = await response_task
-            ShowTextToScreen(f"{Assistantname} : {result}")
-            speech_text = result.split(" ", 1)[1] if " " in result else result
-            asyncio.create_task(asyncio.to_thread(TextToSpeech, speech_text))
-            
-            return result  # Ensure the result is returned for GUI display
-            
-        except Exception as e:
-            error_message = f"{EmojiManager.get_emoji('error')} Error processing request: {str(e)}"
-            ShowTextToScreen(f"{Assistantname} : {error_message}")
-            # Run speech in background
-            asyncio.create_task(asyncio.to_thread(TextToSpeech, error_message))
-            return error_message  # Return error message for GUI display
-            
-    except Exception as e:
-        error_message = f"{EmojiManager.get_emoji('error')} Error in optimized_decision: {str(e)}"
-        ShowTextToScreen(f"{Assistantname} : {error_message}")
-        # Run speech in background
-        asyncio.create_task(asyncio.to_thread(TextToSpeech, error_message))
-        return error_message  # Return error message for GUI display
-
-# Function to run Realtime Search Engine.
-async def optimized_execution(query):
-    try:
-        SetAssistantStatus("Searching ... ")
-
-        query_final = QueryModifier(query.replace("realtime ", ""))
-        
-        try:
-            # Process search in background without blocking
-            search_task = asyncio.create_task(asyncio.to_thread(RealtimeSearchEngine, query_final))
-            result = await search_task
-            ShowTextToScreen(f"{Assistantname} : {result}")
-            speech_text = result.split(" ", 1)[1] if " " in result else result
-            asyncio.create_task(asyncio.to_thread(TextToSpeech, speech_text))
-            
-            return result
-            
-        except Exception as e:
-            error_message = f"{EmojiManager.get_emoji('error')} Error getting search results: {str(e)}"
-            ShowTextToScreen(f"{Assistantname} : {error_message}")
-            # Run speech in background
-            asyncio.create_task(asyncio.to_thread(TextToSpeech, error_message))
-            return error_message
-            
-    except Exception as e:
-        error_message = f"{EmojiManager.get_emoji('error')} Error in optimized_execution: {str(e)}"
-        ShowTextToScreen(f"{Assistantname} : {error_message}")
-        # Run speech in background
-        asyncio.create_task(asyncio.to_thread(TextToSpeech, error_message))
-        return error_message
-
-# Function to run automation.
-def InitialExecution():
-    SetMicrophoneStatus("False")
-    ShowTextToScreen("")
-    ShowDefaultChatIfNoChats()
-    ChatLogIntegration()
-    ShowChatsOnGUI()
-
-InitialExecution()
-
-# Function for Automation & Image generation or Other.
-def MainExecution():
-    TaskExecution = False
-    ImageExecution = False
-    ImageGenerationQuery = ""
-
-    try:
-        SetAssistantStatus("Listening ...")
-        Query = SpeechToText()
-        
-        # Validate that query was captured successfully
-        if not Query or not Query.strip():
-            SetAssistantStatus("Ready")
-            ShowTextToScreen(f"{Assistantname} : I didn't catch that. say again, Sir.")
+            import keyboard
+        except Exception as ex:
+            log.info("keyboard package unavailable (%s); global hotkeys disabled", ex)
             return
-        
-        ShowTextToScreen(f"{Username} : {Query}")
-        SetAssistantStatus("Thinking ...")
-        
-        # Run decision model in a separate thread to avoid blocking
-        with threading.RLock():
-            Decision = FirstLayerDMM(Query)
-
-        print("")
-        print(f"Decision : {Decision}")
-        print("")
-
-        G = any([i for i in Decision if i.startswith("general")])
-        R = any([i for i in Decision if i.startswith("realtime")])
-
-        # More efficient query merging
-        general_queries = [" ".join(i.split()[1:]) for i in Decision if i.startswith("general")]
-        realtime_queries = [" ".join(i.split()[1:]) for i in Decision if i.startswith("realtime")]
-        Merged_query = " and ".join(general_queries + realtime_queries)
-
-        # Handle image generation queries first (faster path)
-        image_queries = [q for q in Decision if "generate " in q]
-        if image_queries:
-            ImageGenerationQuery = image_queries[0]
-            ImageExecution = True
-
-        # Handle automation tasks with early returns for efficiency
-        if not TaskExecution:
-            for queries in Decision:
-                for func in Functions:
-                    if queries.startswith(func):
-                        # Assistant Response - moved to a dict lookup for better performance
-                        AssistantResponse = {
-                            "open": f"✅ Opening {queries.split(' ', 1)[1]} Sir.",
-                            "close": f"✅ Closing {queries.split(' ', 1)[1]} Sir." if "chrome" not in queries else "❌ Can't close Chrome Sir due to dependencies.",
-                            "play": f"▶️ Playing {queries.split(' ', 1)[1]} Sir.",
-                            "extract text": f"✍️ Extracting text from Sir.",
-                            "system": f"✅ {queries.split(' ', 1)[1]} Sir.",
-                            "content": f"✍️ Writing content {queries.split(' ', 1)[1]} Sir.",
-                            "reminder": f"⏰ Setting reminder for {queries.split(' ', 1)[1]} Sir.",
-                            "google search": f"🔎 Searching on Google for {queries.split(' ', 1)[1]} Sir.",
-                            "youtube search": f"🔍 Searching on YouTube for {queries.split(' ', 1)[1]} Sir.",
-                            "send message to": "📱 Sending message on WhatsApp Sir.",
-                            "whatsapp to": "📱 Sending message on WhatsApp Sir.",
-                            "telegram to": "📨 Sending message on Telegram Sir.",
-                        }
-                        ResponseText = AssistantResponse.get(func, "Executing it Sir.")
-                        
-                        # First display the response
-                        ShowTextToScreen(f"{Assistantname} : {ResponseText}")
-                        
-                        # Start text-to-speech in separate thread to avoid blocking
-                        threading.Thread(target=TextToSpeech, args=(ResponseText,), daemon=True).start()
-
-                        # Whatsapp/Telegram message automation.
-                        if func in ["send message to", "whatsapp to", "telegram to"]:
-                            query_parts = queries.split(" ", 3)  # More efficient splitting
-                            if len(query_parts) >= 4:
-                                contact_name = query_parts[2]
-                                message = query_parts[3]
-                                try:
-                                    # Run messaging in a separate thread to avoid blocking
-                                    if "whatsapp" in func or func == "send message to":
-                                        threading.Thread(target=send_whatsapp_message, 
-                                                        args=(contact_name, message), 
-                                                        daemon=True).start()
-                                    else:
-                                        threading.Thread(target=send_telegram_message, 
-                                                        args=(contact_name, message), 
-                                                        daemon=True).start()
-                                        
-                                    success_message = f"✅ Message sent to {contact_name} successfully!"
-                                    ShowTextToScreen(f"{Assistantname} : {success_message}")
-                                except Exception as e:
-                                    error_message = f"❌ Error sending message: {str(e)}"
-                                    ShowTextToScreen(f"{Assistantname} : {error_message}")
-                                    TextToSpeech(error_message)
-                            else:
-                                error_message = "❓ Sir, please specify a contact and message."
-                                ShowTextToScreen(f"{Assistantname} : {error_message}")
-                                TextToSpeech(error_message)
-                        else:
-                            try:
-                                # Run automation in a separate thread
-                                threading.Thread(target=lambda: asyncio.run(Automation(list(Decision))), 
-                                               daemon=True).start()
-                            except Exception as e:
-                                error_message = f"❌ Error in automation: {str(e)}"
-                                ShowTextToScreen(f"{Assistantname} : {error_message}")
-                                TextToSpeech(error_message)
-                        
-                        TaskExecution = True
-                        break
-
-        # Image Generation.
-        if ImageExecution:
-            with open(r"Frontend\Files\ImageGeneration.data", "w") as file:
-                file.write(f"{ImageGenerationQuery},True")
-
+        for h in self._hk:
             try:
-                subprocess.Popen(['python', r'Backend\ImageGeneration.py'], shell=True, start_new_session=True)
-                ShowTextToScreen(f"{Assistantname} : 🔄Generating {queries.split(' ', 1)[1]} Sir. Wait for a moment Sir")
-                TextToSpeech(f"🔄Generating {queries.split(' ', 1)[1]} Sir. Wait for a moment Sir")
+                keyboard.remove_hotkey(h)
+            except Exception:
+                pass
+        self._hk = []
+        for key, fn in ((Config.get("Hotkey", "ctrl+alt+j"), lambda: self.engine.hotkeyTriggered.emit()),
+                        (Config.get("HotkeyType", "ctrl+alt+k"), lambda: QTimer.singleShot(0, self.island.toggle_input))):
+            try:
+                self._hk.append(keyboard.add_hotkey(key, fn))
+            except Exception as ex:
+                log.info("could not register hotkey %s: %s", key, ex)
+                self.engine.notify.emit("warn", "Hotkey unavailable", f"'{key}' could not be registered ({ex.__class__.__name__}).")
 
-            except Exception as e:
-                print(f"❌ Can't generate images: {e}")
-                ShowTextToScreen(f"{Assistantname} : ❌Can't generate images Sir.")
-                TextToSpeech("❌Can't generate images Sir.")
+    def _greet(self):
+        if not self.engine.ai_ready():
+            self.engine.notify.emit("warn", "AI key missing", "Open Settings and add a Groq API key to enable chat. Local commands work now.")
 
-        # Handle search and chatbot responses
-        if not TaskExecution and not ImageExecution:
-            if G and R or R:
-                try:
-                    # Run in event loop
-                    loop = asyncio.new_event_loop()
-                    asyncio.set_event_loop(loop)
-                    loop.run_until_complete(optimized_execution(Merged_query))
-                    loop.close()
-                except Exception as e:
-                    error_message = f"❌ Error in realtime search: {str(e)}"
-                    ShowTextToScreen(f"{Assistantname} : {error_message}")
-                    TextToSpeech(error_message)
-            else:
-                for Queries in Decision:
-                    # General Chatbot.
-                    if "general" in Queries and not TaskExecution:
-                        try:
-                            # Run in event loop
-                            loop = asyncio.new_event_loop()
-                            asyncio.set_event_loop(loop)
-                            loop.run_until_complete(optimized_decision(Queries))
-                            loop.close()
-                            TaskExecution = True
-                        except Exception as e:
-                            error_message = f"❌ Error in chatbot: {str(e)}"
-                            ShowTextToScreen(f"{Assistantname} : {error_message}")
-                            TextToSpeech(error_message)
-                    
-                    # Realtime Search Engine.
-                    elif "realtime" in Queries and not TaskExecution:
-                        try:
-                            # Run in event loop
-                            loop = asyncio.new_event_loop()
-                            asyncio.set_event_loop(loop)
-                            loop.run_until_complete(optimized_execution(Queries))
-                            loop.close()
-                            TaskExecution = True
-                        except Exception as e:
-                            error_message = f"❌ Error in realtime search: {str(e)}"
-                            ShowTextToScreen(f"{Assistantname} : {error_message}")
-                            TextToSpeech(error_message)
-                    
-                    # Exit command - handle faster
-                    elif "exit" in Queries:
-                        QueryFinal = "Okay, Bye!"
-                        try:
-                            Answer = ChatBot(QueryModifier(QueryFinal))
-                            final_message = f"👋 {Answer}"
-                            ShowTextToScreen(f"{Assistantname} : {final_message}")
-                            SetAssistantStatus("Answering...")
-                            TextToSpeech(Answer)
-                            SetAssistantStatus("Answering...")
-                            os._exit(1)
-                        except Exception as e:
-                            error_message = f"❌ Error while exiting: {str(e)}"
-                            ShowTextToScreen(f"{Assistantname} : {error_message}")
-                            TextToSpeech(error_message)
-                            os._exit(1)
+    def quit(self):
+        self.wake.stop()
+        self.engine.shutdown()
+        self.tray.hide()
+        self.app.quit()
 
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("Jarvis")
+    icon = GRAPHICS_DIR / "Jarvis.png"
+    if icon.exists():
+        app.setWindowIcon(QIcon(str(icon)))
+    try:
+        rt = Runtime(app)
     except Exception as e:
-        error_message = f"❌ Error in MainExecution: {str(e)}"
-        ShowTextToScreen(f"{Assistantname} : {error_message}")
-        TextToSpeech(error_message)
-        SetAssistantStatus("Error occurred")
+        log.exception("startup failed")
+        QMessageBox.critical(None, "Jarvis could not start", f"{e}\n\nDetails are in Data/Logs/jarvis.log")
+        return 1
+    app.aboutToQuit.connect(rt.engine.shutdown)
+    return app.exec_()
 
-# Function to run threads.
-def FirstThread():
-
-    while True:
-        CurrentStatus = GetMicrophoneStatus()
-        if CurrentStatus == "True":
-            MainExecution()
-        else:
-            AIStatus = GetAssistantStatus()
-            last_update = time.time()
-
-            while True:
-                CurrentStatus = GetMicrophoneStatus()
-                if CurrentStatus == "True":
-                    MainExecution()
-                else:
-                    AIStatus = GetAssistantStatus()
-                    if "Available..." in AIStatus:
-                        if time.time() - last_update > 1:
-                            SetAssistantStatus("Available...")
-                            last_update = time.time()
-
-# Function to run GUI.
-def SecondThread():
-    GraphicalUserInterface()
 
 if __name__ == "__main__":
-    thread2 = threading.Thread(target=FirstThread, daemon=True)
-    thread2.start()
-    SecondThread()
+    sys.exit(main())

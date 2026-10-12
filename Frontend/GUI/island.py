@@ -1,0 +1,427 @@
+# -*- coding: utf-8 -*-
+"""Dynamic Island: an always-on-top pill at the top-centre of the active display that morphs between
+listening, thinking, results (with rich cards), notifications and type-to-ask - like Siri on iPhone."""
+import sys
+
+from PyQt5.QtCore import (QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QTimer, pyqtProperty, pyqtSignal,
+                          QParallelAnimationGroup, QPoint)
+from PyQt5.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen, QRegion, QPainterPath, QRadialGradient
+from PyQt5.QtWidgets import (QApplication, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                             QVBoxLayout, QWidget, QFrame)
+
+from Backend import Config
+from . import cards, icons, theme
+from .theme import col
+from .widgets import IconButton, Waveform
+
+WIN_W, WIN_H = 620, 420
+TOP = 10
+GLOW = 12      # glow / hit margin around the pill
+
+
+class DynamicIsland(QWidget):
+    openChatRequested = pyqtSignal()
+    submitText = pyqtSignal(str)
+    micRequested = pyqtSignal()
+    stopRequested = pyqtSignal()
+    snoozeRequested = pyqtSignal(str, int)
+
+    def __init__(self, engine):
+        super().__init__(None)
+        self.engine = engine
+        self.setWindowTitle("Jarvis Island")
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setFixedSize(WIN_W, WIN_H)
+        self.mode = "hidden"
+        self.accent_key = "accent"
+        self._pill = QRectF((WIN_W - 120) / 2, TOP, 120, 30)
+        self.enabled = True
+        self._hover = False
+        self._content = None
+        self._speaking = False
+        self._wave = None
+
+        self._morph = QPropertyAnimation(self, b"pill", self)
+        self._morph.setDuration(420)
+        self._morph.setEasingCurve(QEasingCurve(QEasingCurve.OutBack))
+        self._morph.easingCurve().setOvershoot(0.9)
+        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade.setDuration(200)
+        self._fade.finished.connect(self._after_fade)
+        self._dismiss = QTimer(self); self._dismiss.setSingleShot(True); self._dismiss.timeout.connect(self.collapse)
+        self._pending = None
+        self.reload_settings()
+
+        e = engine
+        e.stateChanged.connect(self._on_state)
+        e.levelChanged.connect(self._on_level)
+        e.assistantSaid.connect(self._on_result)
+        e.thinkingText.connect(self._on_thinking_text)
+        e.event.connect(self._on_event)
+
+    # --------------------------------------------------------- property
+    def _get_pill(self):
+        return self._pill
+
+    def _set_pill(self, r):
+        self._pill = r
+        m = r.adjusted(-GLOW, -GLOW, GLOW, GLOW).toAlignedRect()
+        self.setMask(QRegion(m.intersected(self.rect())))
+        self.update()
+
+    pill = pyqtProperty(QRectF, _get_pill, _set_pill)
+
+    # ----------------------------------------------------------- config
+    def reload_settings(self):
+        self.enabled = Config.flag("IslandEnabled", True)
+        self.idle_pill = Config.flag("IslandIdlePill", False)
+        if not self.enabled:
+            self._hide_now()
+        elif self.idle_pill and self.mode == "hidden":
+            self.show_idle()
+
+    def _screen(self):
+        pref = Config.get("IslandDisplay", "cursor").lower()
+        screens = sorted(QGuiApplication.screens(), key=lambda s: (s.geometry().x(), s.geometry().y()))
+        if pref == "primary":
+            return QGuiApplication.primaryScreen()
+        if pref.isdigit() and 1 <= int(pref) <= len(screens):
+            return screens[int(pref) - 1]
+        return QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+
+    def _place(self):
+        g = self._screen().geometry()
+        self.move(g.center().x() - WIN_W // 2, g.top())
+
+    # ------------------------------------------------------- painting
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self._pill
+        rad = min(r.height() / 2, 30)
+        c = col(self.accent_key)
+        # soft outer glow
+        for i in range(GLOW, 0, -2):
+            a = int(15 * (1 - i / GLOW) ** 1.8) + 1
+            p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), a), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(r.adjusted(-i, -i, i, i), rad + i, rad + i)
+        p.setPen(Qt.NoPen); p.setBrush(QColor(0, 0, 0, 255))
+        p.drawRoundedRect(r, rad, rad)
+        p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), 120 if self.mode != "idle" else 60), 1.2)); p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(r.adjusted(0.6, 0.6, -0.6, -0.6), rad, rad)
+        if self.mode == "idle":
+            p.setPen(Qt.NoPen); p.setBrush(c)
+            p.drawEllipse(r.center(), 3.5, 3.5)
+
+    # --------------------------------------------------- show / hide
+    def _target_rect(self, w, h):
+        return QRectF((WIN_W - w) / 2, TOP, w, h)
+
+    def _morph_to(self, w, h, then=None, duration=420):
+        self._morph.stop()
+        self._morph.setDuration(duration)
+        self._morph.setStartValue(self._pill)
+        self._morph.setEndValue(self._target_rect(w, h))
+        if then:
+            def once():
+                self._morph.finished.disconnect(once); then()
+            self._morph.finished.connect(once)
+        self._morph.start()
+
+    def _ensure_visible(self):
+        if not self.isVisible():
+            self._place()
+            self._pill = self._target_rect(120, 30)
+            self._set_pill(self._pill)
+            self.setWindowOpacity(0.0)
+            self.show()
+            self._fade.stop(); self._fade.setStartValue(0.0); self._fade.setEndValue(1.0); self._fade.start()
+        elif self._fade.endValue() == 0.0 and self._fade.state() == QPropertyAnimation.Running:
+            self._fade.stop(); self._fade.setStartValue(self.windowOpacity()); self._fade.setEndValue(1.0); self._fade.start()
+        self.raise_()
+
+    def _clear_content(self):
+        if self._content is not None:
+            self._content.hide(); self._content.deleteLater(); self._content = None
+        self._wave = None
+
+    def _present(self, mode, accent, builder, w, h_fn, duration=420):
+        """Common pipeline: fade old content -> morph pill -> fade in new content."""
+        if not self.enabled:
+            return
+        self.mode, self.accent_key = mode, accent
+        self._dismiss.stop()
+        self._ensure_visible()
+        self._clear_content()
+        content = QWidget(self)
+        content.setAttribute(Qt.WA_TranslucentBackground)
+        content.setStyleSheet("background: transparent;")
+        content.setFixedWidth(w - 36)
+        lay = builder(content)
+        lay.activate()
+        h = h_fn(content, lay)
+        content.setFixedHeight(h - 8)
+        content.move(int((WIN_W - w) / 2 + 18), TOP + 4)
+        content.hide()
+        self._content = content
+        self.update()
+
+        def reveal():
+            if self._content is content:
+                fx = QGraphicsOpacityEffect(content); content.setGraphicsEffect(fx)
+                content.show()
+                a = QPropertyAnimation(fx, b"opacity", content); a.setDuration(180); a.setStartValue(0); a.setEndValue(1)
+                a.finished.connect(lambda: content.setGraphicsEffect(None)); a.start(); content._a = a
+        self._morph_to(w, h, reveal, duration)
+
+    def show_idle(self):
+        if not self.enabled:
+            return
+        self.mode, self.accent_key = "idle", "accent"
+        self._clear_content()
+        self._ensure_visible()
+        self._morph_to(64, 22, duration=300)
+
+    def collapse(self):
+        self._dismiss.stop()
+        if self.mode in ("hidden", "idle"):
+            return
+        if self.idle_pill and self.enabled:
+            self.show_idle()
+            return
+        self.mode = "hidden"
+        self._clear_content()
+        self._morph_to(120, 30, duration=260)
+        self._fade.stop(); self._fade.setStartValue(self.windowOpacity()); self._fade.setEndValue(0.0)
+        QTimer.singleShot(120, self._fade.start)
+
+    def _after_fade(self):
+        if self.windowOpacity() <= 0.01 and self.mode == "hidden":
+            self.hide()
+
+    def _hide_now(self):
+        self._dismiss.stop(); self.mode = "hidden"; self._clear_content(); self.hide()
+
+    # ------------------------------------------------------ builders
+    def _row(self, content, spacing=12):
+        lay = QHBoxLayout(content); lay.setContentsMargins(8, 4, 8, 4); lay.setSpacing(spacing)
+        return lay
+
+    def _glyph(self, name, key, size=22, ring=True):
+        l = QLabel(); l.setFixedSize(34, 34); l.setAlignment(Qt.AlignCenter)
+        c = theme.C[key]
+        qc = QColor(c)
+        l.setStyleSheet(f"background: rgba({qc.red()},{qc.green()},{qc.blue()},38); border-radius: 17px;" if ring else "background:transparent;")
+        l.setPixmap(icons.pixmap(name, c, size))
+        return l
+
+    def show_listening(self):
+        def build(c):
+            lay = self._row(c)
+            lay.addWidget(self._glyph("mic", "ok"))
+            t = QLabel("Listening…"); t.setFont(theme.font(11.5, True)); t.setStyleSheet("color:white;")
+            lay.addWidget(t, 1)
+            self._wave = Waveform(16, "ok"); self._wave.setFixedHeight(30)
+            lay.addWidget(self._wave)
+            return lay
+        self._present("listening", "ok", build, 340, lambda c, l: 56)
+
+    def show_thinking(self, text="Thinking…"):
+        def build(c):
+            lay = self._row(c)
+            lay.addWidget(self._glyph("cpu", "warn"))
+            t = QLabel(text if len(text) < 38 else text[:36] + "…"); t.setFont(theme.font(11, False)); t.setStyleSheet("color:#DDD;")
+            lay.addWidget(t, 1)
+            dots = QLabel("●●●"); dots.setStyleSheet(f"color:{theme.C['warn']}; letter-spacing:3px;")
+            lay.addWidget(dots)
+            n = {"i": 0}
+            tm = QTimer(dots); tm.timeout.connect(lambda: (n.__setitem__("i", (n["i"] + 1) % 4),
+                                                           dots.setText(("●" * (n["i"] if n["i"] else 1)).ljust(3, "○"))))
+            tm.start(260)
+            return lay
+        self._present("thinking", "warn", build, 360, lambda c, l: 56, duration=360)
+
+    def show_input(self):
+        def build(c):
+            lay = self._row(c)
+            lay.addWidget(self._glyph("search", "accent"))
+            ed = QLineEdit(); ed.setPlaceholderText(f"Ask {Config.assistant_name()} anything…")
+            ed.setStyleSheet("QLineEdit{background:transparent; border:none; color:white; font-size:15px; padding:6px;}")
+            ed.returnPressed.connect(lambda: self._submit(ed.text()))
+            self._edit = ed
+            lay.addWidget(ed, 1)
+            mic = IconButton("mic", "Speak", 18, color="#BBB", box=34); mic.clicked.connect(self.micRequested.emit)
+            go = IconButton("arrow-up-circle", "Send", 22, color=theme.C["accent"], box=36); go.clicked.connect(lambda: self._submit(ed.text()))
+            lay.addWidget(mic); lay.addWidget(go)
+            return lay
+        self._present("input", "accent", build, 480, lambda c, l: 58)
+        QTimer.singleShot(480, self._focus_input)
+
+    def _focus_input(self):
+        if self.mode == "input" and getattr(self, "_edit", None):
+            try:
+                from Backend import WindowControl as WC
+                if WC.IS_WIN:
+                    WC.focus(int(self.winId()))
+            except Exception:
+                pass
+            self.activateWindow(); self._edit.setFocus()
+
+    def _submit(self, text):
+        text = text.strip()
+        if text:
+            self.submitText.emit(text)
+
+    def show_result(self, result):
+        card = result.card
+        compact_types = ("level", "timer", "window", "info", "notify")
+        compact = bool(card) and card.get("type") in compact_types and result.ok
+        key = "err" if not result.ok else ("warn" if result.kind == "blocked" else "accent")
+        if result.kind == "blocked":
+            key = "warn"
+
+        def build(c):
+            v = QVBoxLayout(c); v.setContentsMargins(8, 6, 8, 6); v.setSpacing(8)
+            top = QHBoxLayout(); top.setSpacing(10)
+            top.addWidget(self._glyph(result.icon if icons.exists(result.icon) else "cpu", key, 20))
+            name = QLabel(Config.assistant_name().upper()); name.setFont(theme.font(8.5, True, spacing=2)); name.setStyleSheet(f"color:{theme.C[key]};")
+            top.addWidget(name)
+            self._wave = Waveform(10, key, bar_w=2, gap=3); self._wave.setFixedHeight(16); self._wave.mode = "idle"
+            self._wave.setVisible(self._speaking)
+            top.addWidget(self._wave)
+            top.addStretch(1)
+            if not compact or True:
+                cp = IconButton("copy", "Copy", 14, color="#999", box=26)
+                from PyQt5.QtGui import QGuiApplication as G
+                cp.clicked.connect(lambda: G.clipboard().setText(result.text))
+                top.addWidget(cp)
+                op = IconButton("message-square", "Open in app", 14, color="#999", box=26); op.clicked.connect(self.openChatRequested.emit)
+                top.addWidget(op)
+                self._stop_btn = IconButton("volume-x", "Stop speaking", 14, color="#999", box=26); self._stop_btn.clicked.connect(self.stopRequested.emit)
+                self._stop_btn.setVisible(self._speaking)
+                top.addWidget(self._stop_btn)
+                x = IconButton("x", "Dismiss", 14, color="#999", box=26); x.clicked.connect(self.collapse)
+                top.addWidget(x)
+            v.addLayout(top)
+            cw = cards.build(card) if card else None
+            if not compact:
+                body = QLabel(result.text); body.setWordWrap(True); body.setFont(theme.font(11)); body.setStyleSheet("color:#F2F6FA;")
+                body.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                v.addWidget(body)
+            if cw:
+                holder = QFrame(); holder.setObjectName("cardholder"); holder.setStyleSheet("QFrame#cardholder{background:rgba(255,255,255,14); border-radius:12px;}")
+                hl = QVBoxLayout(holder); hl.setContentsMargins(12, 10, 12, 10); hl.addWidget(cw); v.addWidget(holder)
+            return v
+
+        def height(c, lay):
+            return min(WIN_H - 40, lay.heightForWidth(c.width()) + 22) if lay.hasHeightForWidth() else min(WIN_H - 40, lay.sizeHint().height() + 22)
+
+        w = 470 if not compact else 400
+        long_text = len(result.text)
+        w = 520 if long_text > 160 and not compact else w
+        self._present("result", key, build, w, height)
+        base = 3.8 if compact else max(5.0, min(24.0, 2.5 + long_text * 0.05))
+        spoken = result.speak and not getattr(self.engine, "muted", False) and result.kind != "info" and self.engine.speak_replies or result.speak
+        self._base_secs = base
+        self._dismiss.start(int((base + (long_text * 0.075 if spoken and not compact else 0)) * 1000))
+
+    def show_notify(self, ev):
+        is_timer = ev["type"] == "timer_done"
+        title = f"{ev['label']} finished" if is_timer else "Reminder"
+        sub = "Your countdown is complete." if is_timer else ev["text"]
+
+        def build(c):
+            v = QVBoxLayout(c); v.setContentsMargins(8, 6, 8, 6); v.setSpacing(10)
+            card = {"type": "notify", "icon": "clock" if is_timer else "bell", "title": title, "subtitle": sub}
+            v.addWidget(cards.build(card))
+            row = QHBoxLayout(); row.setSpacing(10)
+            ok = QPushButton("Dismiss"); ok.setCursor(Qt.PointingHandCursor)
+            ok.setStyleSheet(f"QPushButton{{background:{theme.C['accent']}; color:#001018; border:none; border-radius:14px; padding:7px 18px; font-weight:700;}}")
+            ok.clicked.connect(self.collapse)
+            sn = QPushButton("Snooze 5 min"); sn.setCursor(Qt.PointingHandCursor)
+            sn.setStyleSheet("QPushButton{background:rgba(255,255,255,22); color:white; border:none; border-radius:14px; padding:7px 18px;}"
+                             "QPushButton:hover{background:rgba(255,255,255,40);}")
+            sn.clicked.connect(lambda: (self.snoozeRequested.emit(sub if not is_timer else title, 5), self.collapse()))
+            row.addWidget(ok); row.addWidget(sn); row.addStretch()
+            v.addLayout(row)
+            return v
+        self._present("notify", "warn", build, 440, lambda c, l: (l.heightForWidth(c.width()) if l.hasHeightForWidth() else l.sizeHint().height()) + 24)
+        self._dismiss.start(60000)
+
+    # ---------------------------------------------------- engine hooks
+    def _on_state(self, state):
+        self._speaking = state == "speaking"
+        if self._wave is not None and self.mode == "result":
+            self._wave.setVisible(self._speaking)
+        if hasattr(self, "_stop_btn") and self.mode == "result":
+            try:
+                self._stop_btn.setVisible(self._speaking)
+            except RuntimeError:
+                pass
+        if not self.enabled:
+            return
+        if state == "listening":
+            self.show_listening()
+        elif state == "thinking":
+            if self.mode != "thinking":
+                self.show_thinking(getattr(self, "_think_text", "Thinking…"))
+        elif state == "idle":
+            if self.mode in ("listening", "thinking"):
+                self.collapse()
+            elif self.mode == "result":
+                self._dismiss.start(int(max(2.5, getattr(self, "_base_secs", 4)) * 1000))
+        elif state == "error" and self.mode in ("listening", "thinking"):
+            self.collapse()
+
+    def _on_thinking_text(self, text):
+        self._think_text = text
+        if self.mode == "thinking":
+            self.show_thinking(text)
+
+    def _on_level(self, v):
+        if self._wave is not None and self.mode == "listening":
+            self._wave.level = max(self._wave.level, v)
+
+    def _on_result(self, result):
+        if self.enabled:
+            self.show_result(result)
+
+    def _on_event(self, ev):
+        if self.enabled:
+            self.show_notify(ev)
+
+    # --------------------------------------------------- interaction
+    def toggle_input(self):
+        if self.mode == "input":
+            self.collapse()
+        else:
+            self._think_text = ""
+            self.show_input()
+
+    def enterEvent(self, e):
+        if self.mode in ("result", "notify"):
+            self._dismiss.stop()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        if self.mode == "result":
+            self._dismiss.start(2500)
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            if self.mode == "idle":
+                self.show_input()
+            elif self.mode == "listening":
+                self.engine.cancel()
+        super().mousePressEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.engine.cancel() if self.mode in ("listening", "thinking") else None
+            self.collapse()
+        else:
+            super().keyPressEvent(e)
