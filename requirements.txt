@@ -1,0 +1,39 @@
+python-dotenv
+wmi
+dotenv
+cohere
+groq
+AppOpener
+pywhatkit
+bs4
+pillow
+rich
+requests
+keyboard
+google-search-results
+selenium
+mtranslate
+pygame
+edge-tts
+PyQt5
+PyQtChart
+webdriver-manager
+asyncio
+psutil
+numpy
+pandas
+matplotlib
+ultralytics
+opencv-python
+pytesseract
+pyautogui
+SpeechRecognition
+PyAudio
+
+
+
+# Make a Virtual Environment before running this below code.
+
+# .\.venv\Scripts\activate  # Activate the virtual environment before running the below command.
+
+# pip install -r .\requirements.txt
