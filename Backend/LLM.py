@@ -22,7 +22,7 @@ class LLMError(Exception):
 
 
 def _groq_models():
-    primary = Config.get("ModelName", "llama-3.3-70b-versatile")
+    primary = Config.get("ModelName", "openai/gpt-oss-120b")
     out = []
     for m in (primary, "llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
         if m and m not in out:
