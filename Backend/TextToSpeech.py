@@ -15,9 +15,17 @@ import threading
 import time
 
 from Backend import Config, Health
-from Backend.Config import DATA_DIR, log
+from Backend.Config import SOUND_DIR, log
 
-FILES = [DATA_DIR / f"speech_{c}.mp3" for c in "abc"]       # rotated & overwritten, never deleted
+CHANNELS = ("replies", "reminders")
+
+
+def _files(channel):
+    """Three rotating files per channel, e.g. Data/Sound/reminders/part_1.mp3 (overwritten in turn, never deleted).
+    Three are needed because the next sentence is synthesised while the previous one is still playing."""
+    d = SOUND_DIR / (channel if channel in CHANNELS else "replies")
+    d.mkdir(parents=True, exist_ok=True)
+    return [d / f"part_{i}.mp3" for i in (1, 2, 3)]
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200d]+")
 _lock = threading.Lock()
 _gen = 0
@@ -148,8 +156,8 @@ def _sapi(text, gen) -> bool:
     return False
 
 
-def speak(text: str, on_start=lambda: None, on_end=lambda: None) -> bool:
-    """Blocking. Returns True if something was spoken. Never raises."""
+def speak(text: str, on_start=lambda: None, on_end=lambda: None, channel: str = "replies") -> bool:
+    """Blocking. Returns True if something was spoken. Never raises. channel: replies | reminders"""
     global _gen
     text = shorten(clean_for_speech(text))
     parts = chunks(text)
@@ -166,13 +174,14 @@ def speak(text: str, on_start=lambda: None, on_end=lambda: None) -> bool:
             if not _mixer():
                 return _sapi(text, gen)
             q = queue.Queue(maxsize=1)
+            files = _files(channel)
 
             def producer():
                 for i, part in enumerate(parts):
                     if gen != _gen:
                         break
                     try:
-                        path = FILES[i % 3]
+                        path = files[i % 3]
                         asyncio.run(_synth(part, path))
                         q.put((path, part))
                     except Exception as e:

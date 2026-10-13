@@ -185,7 +185,7 @@ _STATE_LABEL = {"idle": "Ready", "listening": "Listening", "thinking": "Thinking
 _STATE_KEY = {"idle": "accent", "listening": "accent", "thinking": "accent2", "speaking": "accent", "error": "err"}
 
 
-class Orb(QWidget):
+class AuraOrb(QWidget):
     """A soft, breathing gradient orb (our take on a voice-assistant presence) - not a HUD."""
     clicked = pyqtSignal()
 
@@ -268,6 +268,239 @@ class Orb(QWidget):
         p.setOpacity(0.92); p.drawPixmap(int(cx - sz / 2), int(cy - sz / 2), icons.pixmap(ic, "#FFFFFF", sz, 2.0))
 
 
+Orb = AuraOrb     # backwards-compatible name
+
+
+# ================================================== Reactor orb (the arc-reactor rings)
+class ReactorOrb(QWidget):
+    """Concentric rotating rings, tick marks and audio bars around a glowing core."""
+    clicked = pyqtSignal()
+    KEYS = {"idle": "accent", "listening": "ok", "thinking": "warn", "speaking": "accent2", "error": "err"}
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.state, self.level = "idle", 0.0
+        self._cur = QColor(theme.C["accent"])
+        self._t = self._a1 = self._a2 = 0.0
+        self._bars = [0.0] * 72
+        self.setMinimumSize(220, 220)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self._timer = QTimer(self); self._timer.timeout.connect(self._tick); self._timer.start(33)
+
+    def set_state(self, s):
+        self.state = s
+
+    def set_level(self, v):
+        self.level = max(self.level * 0.6, v) if v > self.level else self.level * 0.85 + v * 0.15
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
+
+    def _tick(self):
+        if not self.isVisible():
+            return
+        self._t += 0.033
+        speed = {"idle": 0.4, "listening": 1.0, "thinking": 3.2, "speaking": 1.4, "error": 0.2}[self.state]
+        self._a1 = (self._a1 + speed * 1.6) % 360
+        self._a2 = (self._a2 - speed * 2.4) % 360
+        self._cur = theme.mix(self._cur, QColor(theme.C[self.KEYS[self.state]]), 0.12)
+        self.level *= 0.94
+        for i in range(len(self._bars)):
+            if self.state == "listening":
+                tgt = self.level * (0.5 + 0.5 * math.sin(self._t * 6 + i * 0.7)) + random.random() * self.level * 0.4
+            elif self.state == "speaking":
+                tgt = 0.25 + 0.25 * math.sin(self._t * 7 + i * 0.5) * math.sin(self._t * 3 + i * 0.2)
+            elif self.state == "thinking":
+                tgt = 0.12 + 0.1 * math.sin(self._t * 5 - i * 0.35)
+            else:
+                tgt = 0.03 + 0.02 * math.sin(self._t * 1.3 + i * 0.3)
+            self._bars[i] += (max(0.0, tgt) - self._bars[i]) * 0.35
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        cx, cy = w / 2, h / 2
+        R = min(w, h) * 0.46
+        c = QColor(self._cur)
+        k = 1.0 if theme.dark else 0.7                       # softer on light backgrounds
+        breathe = 1 + 0.025 * math.sin(self._t * 2)
+        g = QRadialGradient(cx, cy, R * 1.2)
+        g.setColorAt(0.0, QColor(c.red(), c.green(), c.blue(), int(90 * k))); g.setColorAt(0.55, QColor(c.red(), c.green(), c.blue(), int(26 * k)))
+        g.setColorAt(1.0, QColor(c.red(), c.green(), c.blue(), 0))
+        p.setPen(Qt.NoPen); p.setBrush(g); p.drawEllipse(QPointF(cx, cy), R * 1.2, R * 1.2)
+        p.save(); p.translate(cx, cy); p.rotate(self._a1 * 0.25)               # tick ring
+        for i in range(90):
+            long = i % 6 == 0
+            p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), 200 if long else 90), 1.6 if long else 1))
+            p.save(); p.rotate(i * 4)
+            p.drawLine(QPointF(0, -R), QPointF(0, -R + (11 if long else 5)))
+            p.restore()
+        p.restore()
+        p.save(); p.translate(cx, cy); p.rotate(self._a1)                       # dashed ring
+        pen = QPen(QColor(c.red(), c.green(), c.blue(), 150), 2); pen.setDashPattern([6, 8]); p.setPen(pen); p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(0, 0), R * 0.86, R * 0.86); p.restore()
+        p.save(); p.translate(cx, cy); p.rotate(self._a2)                       # counter-rotating arcs
+        p.setPen(QPen(c, 4, Qt.SolidLine, Qt.RoundCap))
+        r = R * 0.74
+        for i in range(3):
+            p.drawArc(QRectF(-r, -r, 2 * r, 2 * r), int((i * 120 + 8) * 16), int(78 * 16))
+        p.restore()
+        p.save(); p.translate(cx, cy)                                           # audio bars
+        r0 = R * 0.52
+        for i, b in enumerate(self._bars):
+            p.save(); p.rotate(i * 360 / len(self._bars))
+            p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), 230), 2.2, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(0, -r0), QPointF(0, -r0 - 3 - b * R * 0.38))
+            p.restore()
+        p.restore()
+        core = R * 0.42 * breathe * (1 + (self.level * 0.18 if self.state == "listening" else 0))
+        cg = QRadialGradient(cx, cy - core * 0.2, core)
+        cg.setColorAt(0, QColor(255, 255, 255, 235)); cg.setColorAt(0.35, QColor(c.red(), c.green(), c.blue(), 240))
+        cg.setColorAt(1, QColor(c.red() // 4, c.green() // 4, c.blue() // 4 + 20, 255))
+        p.setBrush(cg); p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), 220), 2))
+        p.drawEllipse(QPointF(cx, cy), core, core)
+        ic = {"idle": "mic", "listening": "mic", "thinking": "cpu", "speaking": "volume-2", "error": "alert-triangle"}[self.state]
+        sz = int(core * 0.9)
+        p.drawPixmap(int(cx - sz / 2), int(cy - sz / 2), icons.pixmap(ic, "#06121C", sz, 2.2))
+
+
+# ============================================ Particle orb (native port of Frontend/Graphics/Jarvis.html)
+class ParticleOrb(QWidget):
+    """700 dots on a rotating sphere, sweeping glow bands, an equatorial ring and orbiting particles - on a dark stage."""
+    clicked = pyqtSignal()
+    TASKS = ["Analyzing context...", "Searching vector space...", "Optimizing response...", "Synthesizing knowledge...",
+             "Validating logic gates...", "Refining linguistic tone...", "Mapping semantic clusters...", "Resolving tensor fields..."]
+    N = 700
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        import numpy as np
+        self.np = np
+        self.state, self.level = "idle", 0.0
+        i = np.arange(self.N)
+        phi = np.arccos(-1 + 2 * i / self.N)
+        theta = np.sqrt(self.N * np.pi) * phi
+        self.pts = np.stack([np.cos(theta) * np.sin(phi), np.sin(theta) * np.sin(phi), np.cos(phi)], axis=1)   # unit sphere
+        rng = np.random.default_rng(7)
+        self.size = rng.random(self.N) * 1.5 + 0.8
+        self.warm = rng.random(self.N) > 0.92
+        self.bands = [[-1.0, 0.9, 60 / 180, 0.0], [-0.1, 1.3, 40 / 180, 0.7 * math.pi], [0.7, 0.6, 80 / 180, 1.4 * math.pi]]  # y, speed, width, phase (staggered so it always looks alive)
+        self.parts = [dict(a=rng.random() * 6.283, r=1.1 + rng.random() * 0.3, sp=(rng.random() * 0.003 + 0.001) * (1 if rng.random() > .5 else -1),
+                           sz=rng.random() * 1.5 + 0.5, op=rng.random() * 0.4 + 0.1, yo=(rng.random() - .5) * 1.5) for _ in range(18)]
+        self.rx = self.ry = 0.0
+        self.t = 0.0
+        self._task, self._task_t, self._amp = 0, 0.0, 0.0
+        self.setMinimumSize(220, 220)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self._timer = QTimer(self); self._timer.timeout.connect(self._tick); self._timer.start(33)
+
+    def set_state(self, s):
+        self.state = s
+
+    def set_level(self, v):
+        self.level = max(self.level * 0.6, v) if v > self.level else self.level * 0.85 + v * 0.15
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
+
+    def _tick(self):
+        if not self.isVisible():
+            return
+        dt = 0.033
+        self.t += dt
+        k = {"idle": 1.0, "listening": 1.7, "thinking": 3.0, "speaking": 2.0, "error": 0.5}[self.state]
+        self.rx += 0.008 * k
+        self.ry += 0.014 * k
+        for b in self.bands:
+            b[0] += b[1] * dt * 60 / 180
+            if b[0] > 1.3:
+                b[0] = -1.3
+        for pt in self.parts:
+            pt["a"] += pt["sp"] * 2
+        tgt = {"idle": 0.0, "listening": self.level, "thinking": 0.15, "speaking": 0.3 + 0.2 * math.sin(self.t * 9), "error": 0.0}[self.state]
+        self._amp += (tgt - self._amp) * 0.2
+        self.level *= 0.93
+        self._task_t += dt
+        if self._task_t > 2.2:
+            self._task_t, self._task = 0.0, (self._task + 1) % len(self.TASKS)
+        self.update()
+
+    def paintEvent(self, _):
+        np = self.np
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        stage = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        p.setBrush(QColor("#050608")); p.setPen(QPen(col("border"), 1)); p.drawRoundedRect(stage, 24, 24)
+        p.setClipRect(stage.toRect())
+        cx, cy = w / 2, h / 2 - (8 if self.state == "thinking" else 0)
+        R = min(w, h) * 0.30 * (1 + 0.1 * self._amp)
+        base = QColor(theme.C["err"] if self.state == "error" else theme.C["accent"])
+        br, bg, bb = base.red(), base.green(), base.blue()
+        glow = 0.5 + 0.5 * math.sin(self.t * 1.2) + self._amp
+        g = QRadialGradient(cx, cy, R * 0.7); g.setColorAt(0, QColor(br, bg, bb, int(min(255, 15 * glow + 10)))); g.setColorAt(1, QColor(br, bg, bb, 0))
+        p.setPen(Qt.NoPen); p.setBrush(g); p.drawEllipse(QPointF(cx, cy), R * 0.7, R * 0.7)
+        p.save(); p.translate(cx, cy); p.scale(1, 0.18)                         # equatorial ring
+        p.setPen(QPen(QColor(br, bg, bb, int(30 + 15 * glow)), 2.5)); p.setBrush(Qt.NoBrush); p.drawEllipse(QPointF(0, 0), R * 1.02, R * 1.02); p.restore()
+        for pt in self.parts:                                                    # orbiting particles
+            px = cx + math.cos(pt["a"]) * pt["r"] * R
+            py = cy + pt["yo"] * R * 0.15 + math.sin(pt["a"]) * pt["r"] * R * 0.22
+            p.setBrush(QColor(br, bg, bb, int(255 * pt["op"] * (0.6 + 0.4 * math.sin(self.t * 2 + pt["a"]))))); p.setPen(Qt.NoPen)
+            p.drawEllipse(QPointF(px, py), pt["sz"], pt["sz"])
+        # rotate (Y then X), project
+        cY, sY, cX, sX = math.cos(self.ry), math.sin(self.ry), math.cos(self.rx), math.sin(self.rx)
+        x, y, z = self.pts[:, 0], self.pts[:, 1], self.pts[:, 2]
+        x1, z1 = x * cY - z * sY, x * sY + z * cY
+        y2, z2 = y * cX - z1 * sX, y * sX + z1 * cX
+        order = np.argsort(-z2)
+        persp = 5.0
+        scale = persp / (persp + z2)
+        X, Y = x1 * R * scale + cx, y2 * R * scale + cy
+        depth = (z2 + 1) / 2 * 0.85 + 0.15
+        gl = np.zeros(self.N)
+        for by, _, bw, _ in self.bands:
+            gl = np.maximum(gl, np.clip(1 - np.abs(y2 - by) / bw, 0, 1))
+        rs = R / 180.0
+        warm = QColor(theme.C["warn"])
+        for i in order:
+            g_, a_ = gl[i], depth[i]
+            if self.warm[i]:
+                col_, alpha, sz = warm, a_ * 0.5, self.size[i] * scale[i] * 0.9 * rs * 1.4
+            elif g_ > 0.82:
+                col_, alpha, sz = QColor(255, 255, 255), 1.0, self.size[i] * 2.2 * rs * 1.4
+                p.setBrush(QColor(br, bg, bb, 28)); p.setPen(Qt.NoPen); p.drawEllipse(QPointF(X[i], Y[i]), sz * 2.4, sz * 2.4)    # glow halo
+            elif g_ > 0.25:
+                col_ = QColor(int(br + (255 - br) * g_), int(bg + (255 - bg) * g_), int(bb + (255 - bb) * g_))
+                alpha, sz = a_ * (0.5 + 0.5 * g_), self.size[i] * scale[i] * (1 + g_ * 1.5) * rs * 1.4
+            else:
+                col_, alpha, sz = base, a_ * 0.5, self.size[i] * scale[i] * rs * 1.4
+            c2 = QColor(col_); c2.setAlpha(int(max(0, min(255, alpha * 255))))
+            p.setBrush(c2); p.setPen(Qt.NoPen)
+            p.drawEllipse(QPointF(X[i], Y[i]), max(sz, 0.5), max(sz, 0.5))
+        for b in self.bands:                                                     # soft scan bands
+            wy = cy + b[0] * R
+            sg = QLinearGradient(0, wy - b[2] * R * 0.5, 0, wy + b[2] * R * 0.5)
+            sg.setColorAt(0, QColor(br, bg, bb, 0)); sg.setColorAt(0.5, QColor(br, bg, bb, 10)); sg.setColorAt(1, QColor(br, bg, bb, 0))
+            p.setBrush(sg); p.setPen(Qt.NoPen); p.drawEllipse(QPointF(cx, wy), R * 1.1, max(1.0, b[2] * R * 0.5))
+        if self.state == "thinking":                                             # the original's cycling status text
+            fade = min(1.0, self._task_t / 0.4, max(0.0, (2.2 - self._task_t) / 0.4))
+            p.setPen(QColor(br, bg, bb, int(200 * fade))); p.setFont(theme.font(9.5, mono=True, spacing=1.5))
+            p.drawText(QRectF(0, h - 40, w, 24), Qt.AlignCenter, self.TASKS[self._task])
+
+
+def make_orb(style=None):
+    """Create the Home centre visual: Reactor (arc-reactor rings) | Particles (Jarvis.html sphere) | Aura (soft gradient)."""
+    from Backend import Config
+    style = (style or Config.get("OrbStyle", "Reactor")).lower()
+    return {"particles": ParticleOrb, "aura": AuraOrb}.get(style, ReactorOrb)()
+
+
 # ============================================================ data widgets
 class Gauge(QWidget):
     """Thin ring gauge with value, label and optional sub-label."""
@@ -276,7 +509,8 @@ class Gauge(QWidget):
         super().__init__(parent)
         self.label, self.colorkey, self.unit = label, color, unit
         self.value, self._shown, self.sub, self.na = 0.0, 0.0, "", False
-        self.setMinimumSize(104, 112)
+        self.compact = False
+        self.setMinimumSize(70, 84)
         self._t = QTimer(self); self._t.timeout.connect(self._anim); self._t.start(40)
 
     def set_value(self, v, sub=""):
@@ -301,9 +535,9 @@ class Gauge(QWidget):
             c = col("err") if self._shown > 90 else (col("warn") if self._shown > 75 else col(self.colorkey))
             p.setPen(QPen(c, 7, Qt.SolidLine, Qt.RoundCap))
             p.drawArc(r, 90 * 16, int(-360 * 16 * self._shown / 100))
-        p.setPen(col("text")); p.setFont(theme.font(13, True))
-        p.drawText(r.adjusted(0, -5 if self.sub else 0, 0, 0), Qt.AlignCenter, "N/A" if self.na else f"{self._shown:.0f}{self.unit}")
-        if self.sub:
+        p.setPen(col("text")); p.setFont(theme.font(10.5 if self.compact else 13, True))
+        p.drawText(r.adjusted(0, -5 if (self.sub and not self.compact) else 0, 0, 0), Qt.AlignCenter, "N/A" if self.na else f"{self._shown:.0f}{self.unit}")
+        if self.sub and not self.compact:
             p.setPen(col("muted")); p.setFont(theme.font(7.5))
             p.drawText(QRectF(r.x(), r.center().y() + 7, r.width(), 14), Qt.AlignCenter, self.sub)
         p.setPen(col("muted")); p.setFont(theme.font(9, True))

@@ -5,7 +5,7 @@ import re
 from Backend import Config
 from Backend.Config import VOICE_DIR, log
 
-_PHONETIC = {"jarvis": ["jarvis", "jarvas", "jervis", "gervis", "jarvice", "jarvus", "service"],
+_PHONETIC = {"jarvis": ["jarvis", "jarvas", "jervis", "gervis", "jarvice", "jarvus"],
              "null": ["null", "nul", "nol", "knull", "noll"]}
 _DANGLING = {"the", "a", "an", "to", "my", "of", "for", "and", "in", "on", "at", "with", "what's", "whats", "is", "are", "from",
              "it", "this", "that", "me", "your", "his", "her", "their", "then", "or", "into", "set", "open", "close", "move",

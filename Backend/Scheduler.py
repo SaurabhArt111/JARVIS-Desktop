@@ -101,6 +101,24 @@ class Scheduler:
             self.timers.clear()   # in-memory countdowns only, no user data
         return n
 
+    def stop_timer(self, tid):
+        """Stop one running countdown (an in-memory timer - no stored data is touched)."""
+        with self._lock:
+            return self.timers.pop(tid, None) is not None
+
+    def mark_done(self, rid):
+        """Mark a reminder as done. It stays in reminders.json (nothing is removed)."""
+        with self._lock:
+            items = self._read()
+            hit = False
+            for r in items:
+                if r.get("id") == rid and not r.get("done"):
+                    r["done"], hit = True, True
+                    r["done_at"] = dt.datetime.now().isoformat(timespec="minutes")
+            if hit:
+                self._write(items)
+            return hit
+
     def active_timers(self):
         with self._lock:
             return sorted(self.timers.values(), key=lambda t: t["ends"])

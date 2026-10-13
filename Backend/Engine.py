@@ -46,15 +46,26 @@ class Engine(QObject):
         self._active = 0
         self._active_lock = threading.Lock()
         self._last_note = {}
-        self.hub = Audio.AudioHub(on_state=self._on_mic_state, on_level=lambda v: self.levelChanged.emit(v),
-                                  on_command=self._on_heard, on_nospeech=self._on_nospeech,
-                                  on_error=lambda m: self._note("mic", "error", "Microphone", m, 20),
-                                  on_wake_status=lambda s: self.wakeStatus.emit(s))
+        g = self._guard
+        self.hub = Audio.AudioHub(on_state=g(self._on_mic_state), on_level=g(lambda v: self.levelChanged.emit(v)),
+                                  on_command=g(self._on_heard), on_nospeech=g(self._on_nospeech),
+                                  on_error=g(lambda m: self._note("mic", "error", "Microphone", m, 20)),
+                                  on_wake_status=g(lambda s: self.wakeStatus.emit(s)))
         LLM.listeners.append(self._on_llm_event)
         Health.on_change(lambda name, snap: self.aiHealth.emit(Health.snapshot()))
         TextToSpeech.warmup()
 
     # ------------------------------------------------------------ plumbing
+    @staticmethod
+    def _guard(fn):
+        """Audio threads may call back while the app is closing; a deleted Qt object must never raise there."""
+        def inner(*a, **k):
+            try:
+                return fn(*a, **k)
+            except RuntimeError:
+                return None
+        return inner
+
     def start_audio(self):
         self.hub.start()
 
@@ -108,7 +119,7 @@ class Engine(QObject):
             try:
                 if self.state == IDLE:
                     self._set(SPEAKING)
-                spoke = TextToSpeech.speak(text)
+                spoke = TextToSpeech.speak(text, channel="reminders")
                 if not spoke:
                     self._note("tts", "warn", "Voice output", "I couldn't speak that reminder. Check your speakers and internet, or test the voice in Settings > Voice.", 300)
             finally:

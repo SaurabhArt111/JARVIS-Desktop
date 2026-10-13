@@ -80,7 +80,7 @@ class DynamicIsland(QWidget):
     # ----------------------------------------------------------- config
     def reload_settings(self):
         self.enabled = Config.flag("IslandEnabled", True)
-        self.idle_pill = Config.flag("IslandIdlePill", False)
+        self.idle_pill = Config.flag("IslandMini", True)
         if not self.enabled:
             self._hide_now()
         elif self.idle_pill and self.mode == "hidden":
@@ -257,6 +257,7 @@ class DynamicIsland(QWidget):
             ed.setStyleSheet("QLineEdit{background:transparent; border:none; color:white; font-size:15px; padding:6px;}")
             ed.returnPressed.connect(lambda: self._submit(ed.text()))
             ed.textChanged.connect(lambda _t: self._input_activity())
+            ed.installEventFilter(self)                     # double-click on the empty box opens the app
             self._edit = ed
             lay.addWidget(ed, 1)
             mic = IconButton("mic", "Speak\nTalk instead of typing.", 18, color="#BBB", box=34); mic.clicked.connect(self.micRequested.emit)
@@ -437,6 +438,16 @@ class DynamicIsland(QWidget):
         if e.type() == QEvent.WindowDeactivate and self.mode == "input" and self._input_empty():
             QTimer.singleShot(1500, self._input_timeout)           # clicked elsewhere with nothing typed
         return super().event(e)
+
+    def eventFilter(self, obj, ev):
+        try:
+            if ev.type() == QEvent.MouseButtonDblClick and obj is getattr(self, "_edit", None) and self._input_empty():
+                self.openMainRequested.emit()
+                self.collapse()
+                return True
+        except RuntimeError:
+            pass
+        return super().eventFilter(obj, ev)
 
     def _single_click(self):
         if self.mode == "idle":

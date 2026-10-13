@@ -19,12 +19,13 @@ CHATLOG_PATH = DATA_DIR / "ChatLog" / "ChatLog.json"
 NOTES_DIR = DATA_DIR / "Notes"
 CONTENT_DIR = DATA_DIR / "Content"
 REMINDERS_PATH = DATA_DIR / "reminders.json"
+SOUND_DIR = DATA_DIR / "Sound"          # generated speech (replies/ and reminders/ subfolders)
 LOG_DIR = DATA_DIR / "Logs"
 ICON_DIR = ROOT / "Frontend" / "Icons"
 GRAPHICS_DIR = ROOT / "Frontend" / "Graphics"
 VOICE_DIR = ROOT / "Frontend" / "Voice"
 
-for _d in (DATA_DIR, CHATLOG_PATH.parent, NOTES_DIR, CONTENT_DIR, LOG_DIR):
+for _d in (DATA_DIR, CHATLOG_PATH.parent, NOTES_DIR, CONTENT_DIR, LOG_DIR, SOUND_DIR / "replies", SOUND_DIR / "reminders"):
     _d.mkdir(parents=True, exist_ok=True)
 
 DEFAULTS = {
@@ -45,7 +46,8 @@ DEFAULTS = {
     "SpeakReplies": "Off",   # also speak replies to TYPED messages (voice requests are always spoken)
     "SoundNotifications": "On",
     "IslandEnabled": "On",
-    "IslandIdlePill": "Off",
+    "IslandMini": "On",             # the small always-visible pill (click = type, double-click = open the app)
+    "OrbStyle": "Reactor",          # Reactor | Particles | Aura  (the Home centre visual)
     "IslandDisplay": "cursor",     # cursor | primary | 1 | 2 | ...
     "ThemeMode": "System",          # System | Light | Dark
     "Accent": "Blue",

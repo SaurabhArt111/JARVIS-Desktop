@@ -14,7 +14,7 @@ Then open **Settings > AI**, paste a Groq and/or Cohere key and press **Test**.
 
 ## Summon it
 Say **"Jarvis ..."** or **"Null ..."**, press **Ctrl+Alt+J** (listen) / **Ctrl+Alt+K** (type), click the orb, or use the tray icon.
-**Dynamic Island:** click the idle pill to type (it shrinks back if you type nothing for ~5 s) - **double-click it to open the main window.**
+**Dynamic Island:** a small pill is always at the top of your screen (Settings > Island: *Always show the mini island*). Click it to type (it shrinks back after ~5 s if you type nothing) - **double-click it, or the empty text box, to open the main window.**
 
 ## AI: providers, fallback, local
 * Roles: **Cohere** is preferred for understanding commands, **Groq** for chat (change in Settings). Either falls back to the other,
@@ -31,6 +31,14 @@ Say **"Jarvis ..."** or **"Null ..."**, press **Ctrl+Alt+J** (listen) / **Ctrl+A
 A single audio hub owns the mic. States everywhere in the UI: **Off** (device released) / **On** / **Listening** / **Problem**.
 Master switch: title-bar "Mic" pill, Settings > Voice, tray menu, or say "stop listening". It also fixes cut-off commands ("close the ...") by
 waiting for the rest of the sentence, and never hears Jarvis's own voice.
+
+## Home visual
+Settings > Appearance > *Home visual*: **Reactor** (rings and ticks, default), **Particles** (a native port of `Frontend/Graphics/Jarvis.html`'s 3D dot sphere) or **Aura** (soft gradient).
+On short screens (e.g. 1366x768) the Home page switches to a compact layout and its side columns scroll instead of overlapping.
+
+## Where generated sound lives
+`Data/Sound/replies/` and `Data/Sound/reminders/`: three rotating files each (`part_1.mp3` ... `part_3.mp3`), overwritten in turn - three are needed so the next
+sentence can be prepared while the current one plays. Reminders are spoken through their own folder. (Older versions left `speech_a/b/c.mp3` in `Data/`; they are unused and safe for you to remove.)
 
 ## Highlights
 Displays & windows with real app icons, drag-and-drop between displays, snap/move/focus/close controls, "identify displays" - Device page with the

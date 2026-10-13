@@ -301,6 +301,10 @@ class MainWindow(QMainWindow):
 
     def _theme_preview(self, mode, accent, size):
         theme.apply(mode, accent, size)
+        try:                                   # orb style previews in memory only; it is written when you press Save
+            Config.load()["OrbStyle"] = self.settings._val("OrbStyle")
+        except Exception:
+            pass
         self.apply_theme()
 
     def apply_theme(self):
