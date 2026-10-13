@@ -2,4 +2,8 @@
 *.data
 
 # Private conversation history
-ChatLog/*.json
+ChatLog/*
+Images/*
+Logs/*
+Notes/*
+reminders.json

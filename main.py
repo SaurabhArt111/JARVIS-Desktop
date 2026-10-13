@@ -2,9 +2,14 @@
 """JARVIS / NULL - voice & text desktop assistant.
 
 Run:  python main.py          (add --hidden to start in the tray)
+
+Crash protection: every error is logged (Data/Logs/jarvis.log), native crashes are captured (Data/Logs/crash.log),
+slots/threads can't take the app down, only one copy runs at a time, and run_jarvis.bat restarts after a hard crash.
 """
+import faulthandler
 import os
 import sys
+import threading
 import traceback
 from pathlib import Path
 
@@ -19,36 +24,56 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import QObject, Qt, QTimer
 from PyQt5.QtGui import QIcon
+from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QAction, QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from Backend import Config
-from Backend.Config import GRAPHICS_DIR, log
+from Backend.Config import GRAPHICS_DIR, LOG_DIR, log
+
+try:
+    _crash = open(LOG_DIR / "crash.log", "a", buffering=1)
+    faulthandler.enable(_crash)                      # native crashes (access violations ...) leave a trace
+except Exception:
+    pass
 
 
 def _excepthook(t, v, tb):
     log.error("Unhandled error:\n%s", "".join(traceback.format_exception(t, v, tb)))
 
 
+def _thread_hook(args):
+    log.error("Thread %s crashed:\n%s", getattr(args.thread, "name", "?"), "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)))
+
+
 sys.excepthook = _excepthook
+threading.excepthook = _thread_hook
+SERVER_NAME = "jarvis-hud-single-instance"
 
 
-class Runtime:
-    """Owns hotkeys, the wake-word listener, the tray icon and signal wiring."""
+def theme_settings():
+    return Config.get("ThemeMode", "System"), Config.get("Accent", "Blue"), Config.get("FontSize", "Medium")
+
+
+class Runtime(QObject):
+    """Owns hotkeys, the tray icon and signal wiring."""
 
     def __init__(self, app):
+        super().__init__()
+        from Backend import Apps
         from Backend.Engine import Engine
-        from Backend.Wake import WakeListener
         from Frontend.GUI import theme
         from Frontend.GUI.island import DynamicIsland
         from Frontend.GUI.main_window import MainWindow
+        from Frontend.GUI.tips import TooltipManager
 
         self.app = app
-        theme.apply(Config.get("Theme"), Config.get("FontSize"))
+        theme.apply(*theme_settings())
         app.setStyleSheet(theme.stylesheet())
         app.setFont(theme.font())
+        self.tips = TooltipManager(app)
+        Apps.warm()                                   # index installed apps in the background
 
         self.engine = Engine()
         self.win = MainWindow(self.engine)
@@ -65,26 +90,26 @@ class Runtime:
         i.micRequested.connect(e.activate)
         i.stopRequested.connect(e.stop_speaking)
         i.openChatRequested.connect(self.show_chat)
+        i.openMainRequested.connect(self.show_main)
         i.snoozeRequested.connect(self.snooze)
         e.hotkeyTriggered.connect(lambda: e.activate())
-        e.wakeTriggered.connect(lambda cmd: e.activate(cmd))
         e.stateChanged.connect(self._tray_state)
 
-        self.wake = WakeListener(on_wake=lambda cmd: e.wakeTriggered.emit(cmd), is_busy=e.is_busy,
-                                 on_status=lambda s: e.wakeStatus.emit(s))
         self._tray()
-        self.reload()
+        self._register_hotkeys()
+        e.start_audio()                               # the AudioHub owns the microphone from here on
         if not ("--hidden" in sys.argv or Config.flag("StartMinimized", False)):
             self.win.show()
-        QTimer.singleShot(1200, self._greet)
+        QTimer.singleShot(1500, self._greet)
 
     # ----------------------------------------------------------- tray
     def _tray(self):
         icon_path = GRAPHICS_DIR / "Jarvis.png"
         self.tray = QSystemTrayIcon(QIcon(str(icon_path)) if icon_path.exists() else self.app.windowIcon(), self.app)
         m = QMenu()
-        for text, fn in (("Open HUD", self.show_main), ("Listen now", lambda: self.engine.activate()),
-                         ("Type to Jarvis", self.island.toggle_input), ("Toggle Dynamic Island", self._toggle_island)):
+        for text, fn in (("Open Jarvis", self.show_main), ("Talk now", lambda: self.engine.activate()),
+                         ("Type to Jarvis", self.island.toggle_input), ("Toggle Dynamic Island", self._toggle_island),
+                         ("Microphone on / off", lambda: self.engine.set_mic(not self.engine.hub.enabled))):
             a = QAction(text, m); a.triggered.connect(lambda _=False, f=fn: f()); m.addAction(a)
         m.addSeparator()
         q = QAction("Quit", m); q.triggered.connect(self.quit); m.addAction(q)
@@ -114,16 +139,12 @@ class Runtime:
         import datetime as dt
         self.engine.scheduler.add_reminder(dt.datetime.now() + dt.timedelta(minutes=minutes), text)
 
-    # ------------------------------------------------- hotkeys & wake
+    # ---------------------------------------------------------- hotkeys
     def reload(self):
         self.island.reload_settings()
         self.engine.reload_config()
         self.win.home.set_hint()
         self._register_hotkeys()
-        self.wake.stop()
-        self.wake = type(self.wake)(on_wake=lambda cmd: self.engine.wakeTriggered.emit(cmd), is_busy=self.engine.is_busy,
-                                    on_status=lambda s: self.engine.wakeStatus.emit(s))
-        QTimer.singleShot(300, self.wake.start)
 
     def _register_hotkeys(self):
         try:
@@ -143,22 +164,38 @@ class Runtime:
                 self._hk.append(keyboard.add_hotkey(key, fn))
             except Exception as ex:
                 log.info("could not register hotkey %s: %s", key, ex)
-                self.engine.notify.emit("warn", "Hotkey unavailable", f"'{key}' could not be registered ({ex.__class__.__name__}).")
+                self.engine.notify.emit("warn", "Hotkey unavailable", f"“{key}” couldn't be registered. Pick another in Settings > General.")
 
     def _greet(self):
         if not self.engine.ai_ready():
-            self.engine.notify.emit("warn", "AI key missing", "Open Settings and add a Groq API key to enable chat. Local commands work now.")
+            self.engine.notify.emit("warn", "AI not set up", "Open Settings > AI and add a free Groq or Cohere key, or set up local AI. Everything else works now.")
 
     def quit(self):
-        self.wake.stop()
-        self.engine.shutdown()
-        self.tray.hide()
-        self.app.quit()
+        try:
+            self.engine.shutdown()
+            self.tray.hide()
+        finally:
+            self.app.quit()
+
+
+def _already_running() -> bool:
+    """If another copy is running, ask it to show itself and tell the caller to exit."""
+    sock = QLocalSocket()
+    sock.connectToServer(SERVER_NAME)
+    if sock.waitForConnected(300):
+        sock.write(b"show"); sock.flush(); sock.waitForBytesWritten(300); sock.disconnectFromServer()
+        return True
+    return False
 
 
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Jarvis")
+    if _already_running():
+        return 0
+    server = QLocalServer()
+    QLocalServer.removeServer(SERVER_NAME)           # clears a stale socket left by a crashed copy (not user data)
+    server.listen(SERVER_NAME)
     icon = GRAPHICS_DIR / "Jarvis.png"
     if icon.exists():
         app.setWindowIcon(QIcon(str(icon)))
@@ -168,6 +205,13 @@ def main():
         log.exception("startup failed")
         QMessageBox.critical(None, "Jarvis could not start", f"{e}\n\nDetails are in Data/Logs/jarvis.log")
         return 1
+
+    def _on_connection():
+        c = server.nextPendingConnection()
+        if c:
+            c.waitForReadyRead(200)
+            rt.show_main()
+    server.newConnection.connect(_on_connection)
     app.aboutToQuit.connect(rt.engine.shutdown)
     return app.exec_()
 

@@ -5,11 +5,10 @@ psutil
 numpy
 requests
 Pillow
-groq
 # Voice
 SpeechRecognition
 PyAudio
-edge-tts
+edge-tts>=7.0.0
 pygame
 mtranslate
 # Search / media / automation
@@ -17,11 +16,11 @@ google-search-results
 pywhatkit
 pyautogui
 keyboard
-AppOpener; sys_platform == "win32"
 wmi; sys_platform == "win32"
 pycaw; sys_platform == "win32"
 comtypes; sys_platform == "win32"
-# Optional (uncomment to enable)
-# screen-brightness-control   # brightness on external monitors
-# pyttsx3                      # offline voice fallback
-# pvporcupine pvrecorder       # offline wake word (needs PORCUPINE_ACCESS_KEY)
+# Optional - uncomment to enable
+# pvporcupine pvrecorder        # offline wake word (needs PORCUPINE_ACCESS_KEY)
+# faster-whisper                # offline speech recognition (Settings > Voice > Speech recognition: whisper)
+# screen-brightness-control     # brightness on external monitors
+# pyttsx3                       # extra offline voice fallback

@@ -8,6 +8,7 @@ lets the app ask "save changes?" itself.
 """
 import difflib
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass, field
@@ -65,6 +66,8 @@ class Monitor:
     ww: int
     wh: int
     primary: bool = False
+    scale: int = 100
+    hz: int = 0
 
     def label(self):
         return f"Display {self.index}" + (" (main)" if self.primary else "")
@@ -81,9 +84,31 @@ class Win:
     maximized: bool = False
     active: bool = False
     rect: tuple = field(default_factory=tuple)
+    exe: str = ""
 
 
 # ---------------------------------------------------------------- displays
+def _refresh_rate(device):
+    try:
+        class DEVMODEW(ctypes.Structure):
+            _fields_ = [("dmDeviceName", ctypes.c_wchar * 32), ("dmSpecVersion", wintypes.WORD), ("dmDriverVersion", wintypes.WORD),
+                        ("dmSize", wintypes.WORD), ("dmDriverExtra", wintypes.WORD), ("dmFields", wintypes.DWORD),
+                        ("dmPositionX", ctypes.c_long), ("dmPositionY", ctypes.c_long), ("dmDisplayOrientation", wintypes.DWORD),
+                        ("dmDisplayFixedOutput", wintypes.DWORD), ("dmColor", ctypes.c_short), ("dmDuplex", ctypes.c_short),
+                        ("dmYResolution", ctypes.c_short), ("dmTTOption", ctypes.c_short), ("dmCollate", ctypes.c_short),
+                        ("dmFormName", ctypes.c_wchar * 32), ("dmLogPixels", wintypes.WORD), ("dmBitsPerPel", wintypes.DWORD),
+                        ("dmPelsWidth", wintypes.DWORD), ("dmPelsHeight", wintypes.DWORD), ("dmDisplayFlags", wintypes.DWORD),
+                        ("dmDisplayFrequency", wintypes.DWORD), ("dmICMMethod", wintypes.DWORD), ("dmICMIntent", wintypes.DWORD),
+                        ("dmMediaType", wintypes.DWORD), ("dmDitherType", wintypes.DWORD), ("dmReserved1", wintypes.DWORD),
+                        ("dmReserved2", wintypes.DWORD), ("dmPanningWidth", wintypes.DWORD), ("dmPanningHeight", wintypes.DWORD)]
+        dm = DEVMODEW(); dm.dmSize = ctypes.sizeof(dm)
+        if ctypes.sizeof(dm) == 220 and user32.EnumDisplaySettingsW(device, -1, ctypes.byref(dm)):
+            return int(dm.dmDisplayFrequency)
+    except Exception:
+        pass
+    return 0
+
+
 def list_monitors():
     if not IS_WIN:
         return []
@@ -97,8 +122,16 @@ def list_monitors():
         info.cbSize = ctypes.sizeof(MONITORINFOEXW)
         user32.GetMonitorInfoW(hmon, ctypes.byref(info))
         m, w = info.rcMonitor, info.rcWork
-        found.append(Monitor(0, info.szDevice, m.left, m.top, m.right - m.left, m.bottom - m.top,
-                             w.left, w.top, w.right - w.left, w.bottom - w.top, bool(info.dwFlags & 1)))
+        mon = Monitor(0, info.szDevice, m.left, m.top, m.right - m.left, m.bottom - m.top,
+                      w.left, w.top, w.right - w.left, w.bottom - w.top, bool(info.dwFlags & 1))
+        try:
+            dx, dy = wintypes.UINT(), wintypes.UINT()
+            if ctypes.windll.shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(dx), ctypes.byref(dy)) == 0:
+                mon.scale = int(round(dx.value / 96 * 100))
+        except Exception:
+            pass
+        mon.hz = _refresh_rate(info.szDevice)
+        found.append(mon)
         return 1
 
     user32.EnumDisplayMonitors(0, 0, MonitorEnumProc(cb), 0)
@@ -120,6 +153,13 @@ def monitor_for_rect(l, t, r, b, monitors=None):
 
 
 # ----------------------------------------------------------------- windows
+if IS_WIN:
+    class WINDOWPLACEMENT(ctypes.Structure):
+        _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("showCmd", wintypes.UINT),
+                    ("ptMinPosition", wintypes.POINT), ("ptMaxPosition", wintypes.POINT), ("rcNormalPosition", RECT)]
+    DWMWA_EXTENDED_FRAME_BOUNDS = 9
+
+
 def _title(hwnd):
     n = user32.GetWindowTextLengthW(hwnd)
     if n <= 0:
@@ -137,6 +177,48 @@ def _proc(pid):
         return ""
 
 
+def _real_process(hwnd, pid):
+    """UWP apps (Calculator, Settings, Photos...) live inside ApplicationFrameHost.exe - find the real app."""
+    name = _proc(pid)
+    if name.lower() != "applicationframehost.exe":
+        return name, pid
+    found = []
+    Enum = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(h, lp):
+        p = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(h, ctypes.byref(p))
+        if p.value and p.value != pid:
+            found.append(p.value)
+        return True
+
+    try:
+        user32.EnumChildWindows(hwnd, Enum(cb), 0)
+    except Exception:
+        pass
+    return (_proc(found[0]), found[0]) if found else (name, pid)
+
+
+_exe_cache = {}
+
+
+def _exe(pid):
+    if pid not in _exe_cache:
+        try:
+            import psutil
+            _exe_cache[pid] = psutil.Process(pid).exe()
+        except Exception:
+            _exe_cache[pid] = ""
+    return _exe_cache[pid]
+
+
+def visible_rect(hwnd):
+    """Rect of what you actually SEE (without the invisible resize borders) - used for screenshots."""
+    l, t, r, b = _rect(hwnd)
+    il, it, ir, ib = _insets(hwnd)
+    return l + il, t + it, r - ir, b - ib
+
+
 def _cloaked(hwnd):
     v = wintypes.DWORD(0)
     try:
@@ -144,6 +226,29 @@ def _cloaked(hwnd):
     except Exception:
         return False
     return bool(v.value)
+
+
+def _rect(hwnd):
+    """Window rect that is also correct for MINIMISED windows (their real rect is at -32000,-32000)."""
+    if user32.IsIconic(hwnd):
+        wp = WINDOWPLACEMENT(); wp.length = ctypes.sizeof(wp)
+        user32.GetWindowPlacement(hwnd, ctypes.byref(wp))
+        r = wp.rcNormalPosition
+    else:
+        r = RECT(); user32.GetWindowRect(hwnd, ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
+def _insets(hwnd):
+    """Invisible resize-border sizes (Win10/11 windows are drawn ~7px inside their rect)."""
+    try:
+        w = RECT(); user32.GetWindowRect(hwnd, ctypes.byref(w))
+        e = RECT()
+        if dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(e), ctypes.sizeof(e)) == 0:
+            return max(0, e.left - w.left), max(0, e.top - w.top), max(0, w.right - e.right), max(0, w.bottom - e.bottom)
+    except Exception:
+        pass
+    return 0, 0, 0, 0
 
 
 def list_windows(include_minimized=True):
@@ -155,27 +260,25 @@ def list_windows(include_minimized=True):
     EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
 
     def cb(hwnd, lparam):
-        if not user32.IsWindowVisible(hwnd):
-            return True
-        title = _title(hwnd)
-        if not title or title.lower() in _IGNORE_TITLES or any(t in title.lower() for t in _OWN_MARKERS):
-            return True
-        if user32.GetWindow(hwnd, 4):  # owned window (dialogs etc.)
-            return True
-        if user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW:
-            return True
-        if _cloaked(hwnd):
-            return True
-        mini = bool(user32.IsIconic(hwnd))
-        if mini and not include_minimized:
-            return True
-        pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        r = RECT()
-        user32.GetWindowRect(hwnd, ctypes.byref(r))
-        mon = monitor_for_rect(r.left, r.top, r.right, r.bottom, monitors)
-        out.append(Win(hwnd, title, _proc(pid.value), pid.value, mon.index if mon else 1, mini,
-                       bool(user32.IsZoomed(hwnd)), hwnd == fg, (r.left, r.top, r.right, r.bottom)))
+        try:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            title = _title(hwnd)
+            if not title or title.lower() in _IGNORE_TITLES or any(t in title.lower() for t in _OWN_MARKERS):
+                return True
+            if user32.GetWindow(hwnd, 4) or user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW or _cloaked(hwnd):
+                return True
+            mini = bool(user32.IsIconic(hwnd))
+            if mini and not include_minimized:
+                return True
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            proc, rpid = _real_process(hwnd, pid.value)
+            l, t, r, b = _rect(hwnd)
+            mon = monitor_for_rect(l, t, r, b, monitors)
+            out.append(Win(hwnd, title, proc, rpid, mon.index if mon else 1, mini, bool(user32.IsZoomed(hwnd)), hwnd == fg, (l, t, r, b), _exe(rpid)))
+        except Exception:
+            pass
         return True
 
     user32.EnumWindows(EnumProc(cb), 0)
@@ -193,38 +296,56 @@ def active_window():
 
 
 _ALIASES = {
-    "chrome": ["chrome", "google chrome"], "edge": ["msedge", "edge", "microsoft edge"],
-    "firefox": ["firefox"], "code": ["code", "visual studio code", "vscode"], "vscode": ["code", "visual studio code"],
-    "vs code": ["code", "visual studio code"], "notepad": ["notepad"], "explorer": ["explorer", "file explorer"],
+    "chrome": ["chrome", "google chrome"], "edge": ["msedge", "edge", "microsoft edge"], "microsoft edge": ["msedge"],
+    "firefox": ["firefox"], "brave": ["brave"], "opera": ["opera"], "code": ["code", "visual studio code", "vscode"], "vscode": ["code", "visual studio code"],
+    "vs code": ["code", "visual studio code"], "visual studio code": ["code"], "notepad": ["notepad"], "explorer": ["explorer", "file explorer"],
     "files": ["explorer", "file explorer"], "file explorer": ["explorer"], "terminal": ["windowsterminal", "cmd", "powershell"],
     "spotify": ["spotify"], "whatsapp": ["whatsapp"], "telegram": ["telegram"], "word": ["winword", "word"],
     "excel": ["excel"], "powerpoint": ["powerpnt", "powerpoint"], "discord": ["discord"], "teams": ["teams", "ms-teams"],
-    "slack": ["slack"], "vlc": ["vlc"], "settings": ["settings", "systemsettings"], "calculator": ["calculator", "calc"],
+    "slack": ["slack"], "vlc": ["vlc"], "settings": ["systemsettings", "settings"], "calculator": ["calculator", "calculatorapp", "calc"],
+    "task manager": ["taskmgr"], "paint": ["mspaint", "paint"], "photos": ["photos"], "outlook": ["outlook"], "zoom": ["zoom"],
 }
+_STOP = {"the", "a", "an", "this", "that", "it", "my", "window", "app", "application", "program", "please", "me", "to", "of", "on", "in"}
+
+
+def clean_query(q):
+    words = [w for w in re.findall(r"[\w\-\.\+]+", (q or "").lower()) if w not in _STOP]
+    return " ".join(words)
 
 
 def find_window(query, windows=None):
     """Fuzzy-match a spoken name to a window (title or process name)."""
     windows = windows if windows is not None else list_windows()
-    q = (query or "").lower().strip()
-    for junk in ("the ", "my ", "window", "app", "application"):
-        q = q.replace(junk, " ")
-    q = " ".join(q.split())
+    q = clean_query(query)
     if not q:
         return None
     needles = _ALIASES.get(q, [q])
+    for n in needles:                      # 1) process name, 2) title
+        for w in windows:
+            if n == w.process.lower().replace(".exe", "") or n in w.process.lower().replace(".exe", ""):
+                return w
     for n in needles:
         for w in windows:
-            if n in w.process.lower().replace(".exe", "") or n in w.title.lower():
+            if n in w.title.lower():
                 return w
-    names = {w.hwnd: (w.process.lower().replace(".exe", ""), w.title.lower()) for w in windows}
     best, score = None, 0.0
     for w in windows:
-        for cand in names[w.hwnd]:
-            s = difflib.SequenceMatcher(None, q, cand).ratio()
-            if s > score:
-                best, score = w, s
+        for cand in (w.process.lower().replace(".exe", ""), w.title.lower()):
+            sc = difflib.SequenceMatcher(None, q, cand).ratio()
+            if sc > score:
+                best, score = w, sc
     return best if score >= 0.62 else None
+
+
+def wait_for_window(query, timeout=8.0):
+    """Poll until an app's window appears (used after launching an app)."""
+    end = time.time() + timeout
+    while time.time() < end:
+        w = find_window(query)
+        if w:
+            return w
+        time.sleep(0.4)
+    return None
 
 
 def _tap(vk, up=True):
@@ -234,24 +355,35 @@ def _tap(vk, up=True):
 
 
 def focus(hwnd):
+    """Bring a window to the foreground reliably (no Alt-key tap, which can open app menus)."""
     if not IS_WIN:
         return False
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW_RESTORE)
-    # Alt-key tap lets SetForegroundWindow succeed from a background process
-    _tap(VK_MENU)
-    fg = user32.GetForegroundWindow()
     cur = kernel32.GetCurrentThreadId()
-    tgt = user32.GetWindowThreadProcessId(fg, None)
+    fg = user32.GetForegroundWindow()
+    tgt = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    attached = False
     try:
         if tgt and tgt != cur:
-            user32.AttachThreadInput(cur, tgt, True)
+            attached = bool(user32.AttachThreadInput(cur, tgt, True))
         user32.BringWindowToTop(hwnd)
-        ok = bool(user32.SetForegroundWindow(hwnd))
+        user32.SetForegroundWindow(hwnd)
     finally:
-        if tgt and tgt != cur:
+        if attached:
             user32.AttachThreadInput(cur, tgt, False)
-    return ok or user32.GetForegroundWindow() == hwnd
+    if user32.GetForegroundWindow() == hwnd:
+        return True
+    try:
+        user32.SwitchToThisWindow(hwnd, True)           # works when SetForegroundWindow is blocked
+    except Exception:
+        pass
+    time.sleep(0.05)
+    if user32.GetForegroundWindow() == hwnd:
+        return True
+    user32.ShowWindow(hwnd, SW_MINIMIZE); user32.ShowWindow(hwnd, SW_RESTORE)   # last resort
+    time.sleep(0.05)
+    return user32.GetForegroundWindow() == hwnd
 
 
 def minimize(hwnd):
@@ -275,9 +407,19 @@ def close_window(hwnd):
 
 
 def _window_monitor(hwnd):
-    r = RECT()
-    user32.GetWindowRect(hwnd, ctypes.byref(r))
-    return monitor_for_rect(r.left, r.top, r.right, r.bottom)
+    return monitor_for_rect(*_rect(hwnd))
+
+
+def _place(hwnd, x, y, w, h):
+    """SetWindowPos that survives per-monitor-DPI resizing: set, let Windows react, set again, verify."""
+    flags = SWP_NOZORDER | SWP_NOACTIVATE
+    for _ in range(3):
+        user32.SetWindowPos(hwnd, 0, int(x), int(y), int(w), int(h), flags)
+        time.sleep(0.06)
+        r = RECT(); user32.GetWindowRect(hwnd, ctypes.byref(r))
+        if abs(r.left - x) <= 2 and abs(r.top - y) <= 2 and abs((r.right - r.left) - w) <= 3 and abs((r.bottom - r.top) - h) <= 3:
+            return True
+    return False
 
 
 def move_to_monitor(hwnd, index, keep_maximized=True):
@@ -293,18 +435,20 @@ def move_to_monitor(hwnd, index, keep_maximized=True):
     was_max = bool(user32.IsZoomed(hwnd))
     if user32.IsIconic(hwnd) or was_max:
         user32.ShowWindow(hwnd, SW_RESTORE)
-        time.sleep(0.05)
-    r = RECT()
-    user32.GetWindowRect(hwnd, ctypes.byref(r))
-    w, h = r.right - r.left, r.bottom - r.top
-    # keep relative position/size inside the work area, scaled to the new display
-    rx = (r.left - src.wx) / max(src.ww, 1)
-    ry = (r.top - src.wy) / max(src.wh, 1)
+        time.sleep(0.08)
+    l, t, r_, b = _rect(hwnd)
+    w, h = r_ - l, b - t
+    if src.index == dst.index and not was_max:
+        return True, dst.label()
+    rx, ry = (l - src.wx) / max(src.ww, 1), (t - src.wy) / max(src.wh, 1)
     sx, sy = dst.ww / max(src.ww, 1), dst.wh / max(src.wh, 1)
-    nw, nh = min(int(w * sx), dst.ww), min(int(h * sy), dst.wh)
+    nw, nh = min(max(int(w * sx), 320), dst.ww), min(max(int(h * sy), 240), dst.wh)
     nx = dst.wx + max(0, min(int(rx * dst.ww), dst.ww - nw))
     ny = dst.wy + max(0, min(int(ry * dst.wh), dst.wh - nh))
-    user32.SetWindowPos(hwnd, 0, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE)
+    # first only move (keeps the old size so DPI scaling can't distort it), then apply the final size
+    user32.SetWindowPos(hwnd, 0, nx, ny, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE | 0x0001)
+    time.sleep(0.12)
+    ok = _place(hwnd, nx, ny, nw, nh)
     if was_max and keep_maximized:
         user32.ShowWindow(hwnd, SW_MAXIMIZE)
     return True, dst.label()
@@ -314,14 +458,16 @@ def snap(hwnd, where):
     """where: left, right, top, bottom, full, top-left, top-right, bottom-left, bottom-right, center."""
     if not IS_WIN:
         return False, UNSUPPORTED
+    if user32.IsIconic(hwnd) or user32.IsZoomed(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)       # restore FIRST so we read the real monitor
+        time.sleep(0.08)
     mon = _window_monitor(hwnd)
     if not mon:
         return False, "I couldn't find which display the window is on."
     X, Y, W, H = mon.wx, mon.wy, mon.ww, mon.wh
     hw, hh = W // 2, H // 2
     table = {
-        "left": (X, Y, hw, H), "right": (X + hw, Y, W - hw, H),
-        "top": (X, Y, W, hh), "bottom": (X, Y + hh, W, H - hh),
+        "left": (X, Y, hw, H), "right": (X + hw, Y, W - hw, H), "top": (X, Y, W, hh), "bottom": (X, Y + hh, W, H - hh),
         "top-left": (X, Y, hw, hh), "top-right": (X + hw, Y, W - hw, hh),
         "bottom-left": (X, Y + hh, hw, H - hh), "bottom-right": (X + hw, Y + hh, W - hw, H - hh),
         "center": (X + W // 6, Y + H // 8, W * 2 // 3, H * 3 // 4),
@@ -331,11 +477,9 @@ def snap(hwnd, where):
         return True, "full screen"
     if where not in table:
         return False, "I can snap left, right, top, bottom, a corner, center or full."
-    if user32.IsIconic(hwnd) or user32.IsZoomed(hwnd):
-        user32.ShowWindow(hwnd, SW_RESTORE)
-        time.sleep(0.05)
     x, y, w, h = table[where]
-    user32.SetWindowPos(hwnd, 0, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
+    il, it, ir, ib = _insets(hwnd)                  # compensate the invisible borders so snapped windows line up
+    _place(hwnd, x - il, y - it, w + il + ir, h + it + ib)
     return True, where
 
 
@@ -363,6 +507,30 @@ def virtual_desktop(direction="right"):
     _tap(vk)
     for k in (VK_CONTROL, VK_LWIN):
         user32.keybd_event(k, 0, KEYUP, 0)
+    return True
+
+
+_WINKEYS = {"start": None, "search": 0x53, "quick settings": 0x41, "notifications": 0x4E, "clipboard history": 0x56, "emoji": 0xBE,
+            "run": 0x52, "widgets": 0x57, "task view": 0x09, "snap layouts": 0x5A, "game bar": 0x47, "project": 0x50}
+
+
+def win_hotkey(name):
+    """Open a Windows shell surface (Start, Search, Quick settings, Project/duplicate-extend displays ...)."""
+    if not IS_WIN or name not in _WINKEYS:
+        return False
+    vk = _WINKEYS[name]
+    user32.keybd_event(VK_LWIN, 0, 0, 0)
+    if vk:
+        _tap(vk)
+    user32.keybd_event(VK_LWIN, 0, KEYUP, 0)
+    return True
+
+
+def screen_off():
+    """Turn the display(s) off (they wake on any input). Nothing is closed or lost."""
+    if not IS_WIN:
+        return False
+    user32.SendMessageW(0xFFFF, 0x0112, 0xF170, 2)
     return True
 
 

@@ -52,6 +52,7 @@ def web_search(query, n=5):
 
 
 def RealtimeSearchEngine(prompt: str) -> str:
+    RealtimeSearchEngine.sources = []
     results = web_search(prompt)
     if results:
         ctx = "\n".join(f"- {t}: {s}" for t, s, _ in results)
@@ -64,7 +65,8 @@ def RealtimeSearchEngine(prompt: str) -> str:
              "Be concise and factual and do not read out URLs."},
             {"role": "system", "content": f"Now: {now}\n{note}"}]
     msgs += [m for m in history()[-6:]] + [{"role": "user", "content": prompt}]
-    answer = clean(LLM.chat(msgs, temperature=0.4, max_tokens=700))
+    answer = clean(LLM.chat(msgs, temperature=0.4, max_tokens=700, role="chat"))
     remember("user", prompt)
     remember("assistant", answer)
+    RealtimeSearchEngine.sources = [(t, l) for t, _, l in results[:4] if l]
     return answer

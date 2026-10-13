@@ -1,42 +1,94 @@
 # -*- coding: utf-8 -*-
-"""Design tokens + global stylesheet for the HUD look."""
-from PyQt5.QtGui import QColor, QFont, QFontDatabase
+"""Design tokens: calm, soft, rounded - with Light / Dark / System modes and selectable accent colours.
 
-PALETTES = {
-    "Cyan HUD":    dict(accent="#00E5FF", accent2="#3D7BFF", glow="#00B8D4"),
-    "Violet Neon": dict(accent="#B388FF", accent2="#FF4DD2", glow="#7C4DFF"),
-    "Emerald":     dict(accent="#2BFFA6", accent2="#00B8D4", glow="#00C853"),
-    "Amber Core":  dict(accent="#FFC247", accent2="#FF7A45", glow="#FFAB00"),
-    "Crimson":     dict(accent="#FF5C7A", accent2="#FF9E5C", glow="#FF1744"),
+Signature look: layered soft surfaces, a colour-wash background, the breathing "Aura" orb, pill chips and a
+floating sidebar. (Inspired by modern OS design language, not a copy of it.)
+"""
+import sys
+
+from PyQt5.QtGui import QColor, QFont
+
+ACCENTS = {   # name: (dark-mode accent, light-mode accent, secondary)
+    "Blue":     ("#4C9BFF", "#0A6CFF", "#8B7BFF"),
+    "Indigo":   ("#8E8CFF", "#5856D6", "#FF6AD5"),
+    "Teal":     ("#3CCFD0", "#0E9AA7", "#4C9BFF"),
+    "Green":    ("#4ADE80", "#1F9D55", "#3CCFD0"),
+    "Orange":   ("#FFA73C", "#E4780A", "#FF5C7A"),
+    "Pink":     ("#FF6B9A", "#E0306A", "#B07CFF"),
+    "Graphite": ("#A8B0BF", "#4B5563", "#8B7BFF"),
 }
-BASE = dict(bg="#04080F", bg2="#070E1A", panel="#0A1424", panel2="#0F1D33", border="#16304D", text="#E8F3FF",
-            muted="#7F95B2", ok="#2BFF9A", warn="#FFB938", err="#FF5470", user="#1B2F52")
-C = dict(BASE)
-C.update(PALETTES["Cyan HUD"])
-_FAMILIES = ["Bahnschrift", "Segoe UI Variable", "Segoe UI", "Inter", "SF Pro Display", "Helvetica Neue", "Arial"]
-_MONO = ["Cascadia Mono", "Consolas", "JetBrains Mono", "Menlo", "Courier New"]
+MODES = ["System", "Light", "Dark"]
+
+_DARK = dict(bg="#0F1014", bg2="#15161B", panel="#1A1C22", panel2="#22242C", border="#2B2E38", hover="#262932",
+             text="#F3F4F7", muted="#9CA3B0", ok="#34D17A", warn="#FFB340", err="#FF6259", shadow="#000000", onaccent="#FFFFFF")
+_LIGHT = dict(bg="#F3F4F8", bg2="#ECEEF3", panel="#FFFFFF", panel2="#F5F6FA", border="#E2E5EC", hover="#EEF0F5",
+              text="#1A1C21", muted="#6A7280", ok="#1E9E57", warn="#D9780A", err="#D93B30", shadow="#2B3550", onaccent="#FFFFFF")
 SIZES = {"Small": 10, "Medium": 11, "Large": 13}
+_FAMILIES = ["Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Inter", "Helvetica Neue", "Arial"]
+_MONO = ["Cascadia Mono", "Consolas", "SF Mono", "Menlo", "Courier New"]
+
+C = {}
 base_pt = 11
+dark = True
+_mode, _accent = "System", "Blue"
 
 
-def apply(name: str, font_size: str = "Medium"):
-    global base_pt
-    C.update(PALETTES.get(name, PALETTES["Cyan HUD"]))
+def system_is_dark() -> bool:
+    if sys.platform == "win32":
+        try:
+            import winreg
+            k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            return winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 0
+        except Exception:
+            return True
+    return True
+
+
+def make_palette(is_dark: bool, accent: str) -> dict:
+    d, l, a2 = ACCENTS.get(accent, ACCENTS["Blue"])
+    p = dict(_DARK if is_dark else _LIGHT)
+    p["accent"] = d if is_dark else l
+    p["accent2"] = a2
+    p["glow"] = p["accent"]
+    ac = QColor(p["accent"])
+    base = QColor(p["panel"])
+    mix = lambda t: QColor(int(base.red() + (ac.red() - base.red()) * t), int(base.green() + (ac.green() - base.green()) * t),
+                           int(base.blue() + (ac.blue() - base.blue()) * t)).name()
+    p["user"] = mix(0.22 if is_dark else 0.12)       # user chat bubble
+    return p
+
+
+def apply(mode="System", accent="Blue", font_size="Medium"):
+    global dark, base_pt, _mode, _accent
+    _mode, _accent = mode if mode in MODES else "System", accent if accent in ACCENTS else "Blue"
+    dark = system_is_dark() if _mode == "System" else _mode == "Dark"
+    C.clear()
+    C.update(make_palette(dark, _accent))
     base_pt = SIZES.get(font_size, 11)
 
 
-def col(key, alpha=None) -> QColor:
-    q = QColor(C[key])
+def island_pal() -> dict:
+    """The Dynamic Island is always black (like on iPhone), whatever the app theme."""
+    p = make_palette(True, _accent)
+    p.update(panel="#111111", panel2="#1B1B1D", bg="#000000", text="#F5F5F7", muted="#9A9AA2", border="#2A2A2E")
+    return p
+
+
+def col(key, alpha=None, pal=None) -> QColor:
+    q = QColor((pal or C)[key])
     if alpha is not None:
         q.setAlpha(alpha)
     return q
 
 
-def font(pt=None, bold=False, mono=False, spacing=0) -> QFont:
+def font(pt=None, bold=False, mono=False, spacing=0, weight=None) -> QFont:
     f = QFont()
     f.setFamilies(_MONO if mono else _FAMILIES)
     f.setPointSizeF(pt or base_pt)
-    f.setBold(bold)
+    if weight is not None:
+        f.setWeight(weight)
+    elif bold:
+        f.setWeight(QFont.DemiBold)
     if spacing:
         f.setLetterSpacing(QFont.AbsoluteSpacing, spacing)
     return f
@@ -52,33 +104,40 @@ def stylesheet() -> str:
     fam = ", ".join(f'"{f}"' for f in _FAMILIES)
     return f"""
 * {{ font-family: {fam}; color: {c['text']}; outline: none; }}
-QToolTip {{ background: {c['panel2']}; color: {c['text']}; border: 1px solid {c['accent']}; padding: 5px 8px; border-radius: 4px; }}
+QMainWindow, QDialog {{ background: {c['bg']}; }}
+QToolTip {{ background: transparent; border: none; }}
 QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
-QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
-QScrollBar::handle:vertical {{ background: {c['border']}; border-radius: 4px; min-height: 30px; }}
-QScrollBar::handle:vertical:hover {{ background: {c['accent']}; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: {c['border']}; border-radius: 4px; min-height: 36px; }}
+QScrollBar::handle:vertical:hover {{ background: {c['muted']}; }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ background: none; height: 0; width: 0; }}
-QScrollBar:horizontal {{ background: transparent; height: 8px; margin: 2px; }}
-QScrollBar::handle:horizontal {{ background: {c['border']}; border-radius: 4px; min-width: 30px; }}
-QLineEdit, QComboBox, QTextEdit, QSpinBox {{ background: {c['bg2']}; border: 1px solid {c['border']}; border-radius: 8px;
-    padding: 8px 10px; selection-background-color: {c['accent']}; selection-color: #001018; }}
+QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
+QScrollBar::handle:horizontal {{ background: {c['border']}; border-radius: 4px; min-width: 36px; }}
+QLineEdit, QComboBox, QTextEdit, QSpinBox {{ background: {c['panel2']}; border: 1px solid {c['border']}; border-radius: 10px;
+    padding: 8px 12px; selection-background-color: {c['accent']}; selection-color: white; }}
 QLineEdit:focus, QComboBox:focus, QTextEdit:focus {{ border: 1px solid {c['accent']}; }}
-QComboBox::drop-down {{ border: none; width: 24px; }}
-QComboBox QAbstractItemView {{ background: {c['panel']}; border: 1px solid {c['accent']}; selection-background-color: {c['panel2']};
-    selection-color: {c['accent']}; outline: none; padding: 4px; }}
-QPushButton[kind="primary"] {{ background: {c['accent']}; color: #001018; border: none; border-radius: 8px; padding: 9px 18px; font-weight: 700; }}
-QPushButton[kind="primary"]:hover {{ background: {c['accent2']}; color: white; }}
-QPushButton[kind="ghost"] {{ background: transparent; border: 1px solid {c['border']}; border-radius: 8px; padding: 8px 14px; color: {c['text']}; }}
-QPushButton[kind="ghost"]:hover {{ border-color: {c['accent']}; color: {c['accent']}; background: {c['panel2']}; }}
-QPushButton[kind="chip"] {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 15px; padding: 6px 14px; color: {c['muted']}; }}
-QPushButton[kind="chip"]:hover {{ border-color: {c['accent']}; color: {c['accent']}; }}
-QCheckBox {{ spacing: 10px; }}
-QCheckBox::indicator {{ width: 38px; height: 20px; border-radius: 10px; background: {c['border']}; }}
-QCheckBox::indicator:checked {{ background: {c['accent']}; }}
+QLineEdit:disabled, QComboBox:disabled {{ color: {c['muted']}; }}
+QComboBox::drop-down {{ border: none; width: 26px; }}
+QComboBox QAbstractItemView {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 10px;
+    selection-background-color: {c['hover']}; selection-color: {c['accent']}; outline: none; padding: 4px; }}
+QPushButton {{ border-radius: 10px; padding: 8px 16px; }}
+QPushButton[kind="primary"] {{ background: {c['accent']}; color: white; border: none; font-weight: 600; }}
+QPushButton[kind="primary"]:hover {{ background: {c['accent2']}; }}
+QPushButton[kind="primary"]:disabled {{ background: {c['border']}; color: {c['muted']}; }}
+QPushButton[kind="ghost"] {{ background: {c['panel2']}; border: 1px solid {c['border']}; color: {c['text']}; }}
+QPushButton[kind="ghost"]:hover {{ border-color: {c['accent']}; color: {c['accent']}; }}
+QPushButton[kind="chip"] {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 16px; padding: 7px 15px; color: {c['muted']}; }}
+QPushButton[kind="chip"]:hover {{ border-color: {c['accent']}; color: {c['accent']}; background: {c['hover']}; }}
 QLabel[role="muted"] {{ color: {c['muted']}; }}
-QLabel[role="h1"] {{ font-size: 20px; font-weight: 700; letter-spacing: 1px; }}
-QLabel[role="caps"] {{ color: {c['muted']}; font-size: 10px; font-weight: 700; letter-spacing: 2px; }}
-QMenu {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 8px; padding: 6px; }}
-QMenu::item {{ padding: 8px 18px; border-radius: 5px; }}
-QMenu::item:selected {{ background: {c['panel2']}; color: {c['accent']}; }}
+QLabel[role="h1"] {{ font-size: 22px; font-weight: 600; }}
+QLabel[role="section"] {{ color: {c['muted']}; font-size: 11px; font-weight: 600; }}
+QMenu {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; padding: 6px; }}
+QMenu::item {{ padding: 8px 20px 8px 14px; border-radius: 8px; }}
+QMenu::item:selected {{ background: {c['hover']}; color: {c['accent']}; }}
+QMenu::separator {{ height: 1px; background: {c['border']}; margin: 5px 8px; }}
+QProgressBar {{ background: {c['border']}; border: none; border-radius: 4px; height: 8px; text-align: center; color: transparent; }}
+QProgressBar::chunk {{ background: {c['accent']}; border-radius: 4px; }}
 """
+
+
+apply()

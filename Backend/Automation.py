@@ -12,7 +12,7 @@ import threading
 import urllib.parse
 import webbrowser
 
-from Backend import Config, LLM, WindowControl as WC
+from Backend import Apps, Browsers, Config, LLM, WindowControl as WC
 from Backend.Config import CONTENT_DIR, log
 from Backend.Result import Result
 
@@ -34,7 +34,27 @@ def _clean_app(name: str) -> str:
     return " ".join(name.split()).strip(" .,!?")
 
 
-# -------------------------------------------------------------------- open
+# -------------------------------------------------------------------- browser tasks
+def browse(title, url, text, icon="globe", subtitle="", links=None) -> Result:
+    """Browser-related task. Depending on BrowserMode the link opens right away ('direct') or is shown in the
+    Dynamic Island / chat with a countdown and a browser picker ('countdown' | 'ask')."""
+    mode = Config.get("BrowserMode", "countdown").lower()
+    if mode == "direct":
+        ok, msg = Browsers.open_url(url, Config.get("PreferredBrowser") or None)
+        return Result(text, ok=ok, icon=icon, card={"type": "info", "title": title, "subtitle": msg, "icon": icon})
+    return Result(text, icon=icon, card={"type": "browse", "title": title, "url": url, "subtitle": subtitle, "icon": icon,
+                                         "links": links or [], "auto_secs": 3 if mode == "countdown" else 0})
+
+
+_SYSTEM_APPS = {
+    "explorer": "explorer.exe", "file explorer": "explorer.exe", "files": "explorer.exe", "notepad": "notepad.exe",
+    "calculator": "calc.exe", "calc": "calc.exe", "paint": "mspaint.exe", "cmd": "cmd.exe", "command prompt": "cmd.exe",
+    "powershell": "powershell.exe", "task manager": "taskmgr.exe", "control panel": "control.exe", "settings": "ms-settings:",
+    "windows settings": "ms-settings:", "snipping tool": "snippingtool.exe", "terminal": "wt.exe", "registry editor": "regedit.exe",
+    "camera": "microsoft.windows.camera:", "clock": "ms-clock:", "store": "ms-windows-store:", "this pc": "explorer.exe",
+}
+
+
 def open_app(name: str) -> Result:
     app = _clean_app(name)
     if not app:
@@ -47,38 +67,39 @@ def open_app(name: str) -> Result:
             return Result(f"{w.process.replace('.exe', '').title() or app.title()} is already open. "
                           f"I brought it forward on display {w.monitor}.", icon="external-link",
                           card={"type": "window", "title": w.title, "display": w.monitor, "verb": "Switched to"})
-    # 2) known website
+    # 2) known website / URL -> browser card (choose the browser right in the island)
     if app in SITES:
-        webbrowser.open(SITES[app])
-        return Result(f"Opening {app.title()}.", icon="globe")
-    if re.match(r"^[\w-]+\.(com|in|org|net|io|dev|ai|co|app)(/.*)?$", app):
-        webbrowser.open("https://" + app)
-        return Result(f"Opening {app}.", icon="globe")
-    # 3) installed application
-    if IS_WIN:
+        return browse(app.title(), SITES[app], f"Opening {app.title()}.", "globe")
+    if re.match(r"^[\w-]+(\.[\w-]+)*\.(com|in|org|net|io|dev|ai|co|app|edu|gov)(/\S*)?$", app):
+        return browse(app, "https://" + app, f"Opening {app}.", "globe")
+    # 3) Windows built-ins launch instantly (AppOpener can take several seconds)
+    if IS_WIN and app in _SYSTEM_APPS:
         try:
-            from AppOpener import open as appopen
-            appopen(app, match_closest=True, output=False, throw_error=True)
-            return Result(f"Opening {app.title()}.", icon="external-link", card={"type": "info", "title": f"Opening {app.title()}"})
+            os.startfile(_SYSTEM_APPS[app])
+            return Result(f"Opening {app.title()}.", icon="external-link", card={"type": "info", "title": f"Opening {app.title()}", "icon": "external-link"})
         except Exception as e:
-            log.info("AppOpener could not open %s: %s", app, e)
-        try:
-            os.startfile(app)  # works for names on PATH / registered app paths
-            return Result(f"Opening {app.title()}.", icon="external-link")
-        except Exception:
-            pass
-    elif sys.platform == "darwin":
-        if subprocess.run(["open", "-a", app], capture_output=True).returncode == 0:
-            return Result(f"Opening {app.title()}.", icon="external-link")
-    else:
-        try:
-            subprocess.Popen([app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return Result(f"Opening {app.title()}.", icon="external-link")
-        except Exception:
-            pass
-    # 4) fall back to a web search so the user is never left with nothing
-    webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote(app))
-    return Result(f"I couldn't find an app called {app}, so I searched the web for it.", icon="search", ok=False)
+            log.info("startfile %s failed: %s", app, e)
+    # 4) installed application - resolved against the real Start Menu / Store / registered apps index
+    entry, score = Apps.resolve(app)
+    if entry:
+        ok, msg = Apps.launch(entry)
+        if not ok:
+            return Result.error(msg, icon="alert-triangle")
+        w = WC.wait_for_window(entry["name"], 3.0) if IS_WIN else None
+        if w:
+            return Result(f"Opening {entry['name']}.", icon="external-link",
+                          card={"type": "window", "title": w.title, "display": w.monitor, "verb": "Opened", "exe": w.exe})
+        return Result(f"I started {entry['name']}. It may take a moment to appear.", icon="external-link",
+                      card={"type": "info", "title": f"Starting {entry['name']}", "subtitle": "Waiting for its window…", "icon": "loader"})
+    # 5) not installed: say so honestly and offer a web search (never claim success)
+    hint = Apps.suggest(app)
+    msg = f"I couldn't find an app called {app} on this PC."
+    if hint:
+        msg += " Did you mean " + " or ".join(hint[:2]) + "?"
+    r = browse(f"Search the web for {app}", "https://www.google.com/search?q=" + urllib.parse.quote(app), msg + " I can search the web for it.", "search")
+    r.ok = False
+    r.card["auto_secs"] = 0          # never auto-open a search for a failed app launch
+    return r
 
 
 def close_app(name: str) -> Result:
@@ -95,25 +116,26 @@ def close_app(name: str) -> Result:
 
 # ---------------------------------------------------------------------- web
 def google_search(topic: str) -> Result:
-    webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote(topic))
-    return Result(f"Searching Google for {topic}.", icon="search")
+    return browse(f"Google: {topic}", "https://www.google.com/search?q=" + urllib.parse.quote(topic),
+                  f"Searching Google for {topic}.", "search", "Google search")
 
 
 def youtube_search(topic: str) -> Result:
-    webbrowser.open("https://www.youtube.com/results?search_query=" + urllib.parse.quote(topic))
-    return Result(f"Searching YouTube for {topic}.", icon="youtube")
+    return browse(f"YouTube: {topic}", "https://www.youtube.com/results?search_query=" + urllib.parse.quote(topic),
+                  f"Searching YouTube for {topic}.", "youtube", "YouTube search")
 
 
 def play(query: str) -> Result:
     query = re.sub(r"\b(on youtube|on spotify)\b", "", query).strip()
+    url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(query)
     try:
         import pywhatkit
-        threading.Thread(target=pywhatkit.playonyt, args=(query,), daemon=True).start()
-        return Result(f"Playing {query}.", icon="play-circle", card={"type": "info", "title": f"Playing {query}", "icon": "play-circle"})
+        direct = pywhatkit.playonyt(query, open_video=False)       # resolves the first matching video, no browser yet
+        if isinstance(direct, str) and direct.startswith("http"):
+            url = direct
     except Exception as e:
-        log.info("pywhatkit unavailable: %s", e)
-        webbrowser.open("https://www.youtube.com/results?search_query=" + urllib.parse.quote(query))
-        return Result(f"I opened YouTube results for {query}.", icon="youtube")
+        log.info("could not resolve a video for %r: %s", query, e)
+    return browse(f"Play: {query}", url, f"Playing {query}.", "play-circle", "YouTube")
 
 
 # ------------------------------------------------------------------ content

@@ -1,51 +1,45 @@
-# JARVIS / NULL — Voice & Text Desktop Assistant (v2)
+# JARVIS / NULL - Voice & Text Desktop Assistant (v3)
 
-A HUD-style desktop assistant with a Siri-like **Dynamic Island**, voice + text control, multi-display
-window management and LLM support. Windows 10/11 is the primary target.
+Calm light/dark interface, a Siri-style **Dynamic Island**, voice + text control, multi-display window management,
+cloud **and local** AI with automatic fallback. Windows 10/11 is the primary target.
 
 ## Quick start
 ```
 python -m venv .venv && .venv\Scripts\activate
 pip install -r requirements.txt
-copy .env.example .env      (then edit, or use the Settings page)
 python main.py              (add --hidden to start in the tray)
 ```
-Or double-click `run_jarvis.bat`. Get a free Groq key at console.groq.com and paste it in **Settings → AI brain**
-(or choose a local **Ollama** model). Without a key, all local commands still work.
+Or double-click `run_jarvis.bat` (installs, starts, and restarts after a hard crash).
+Then open **Settings > AI**, paste a Groq and/or Cohere key and press **Test**.
 
 ## Summon it
-* Say **"Jarvis …"** or **"Null …"** (e.g. "Hey Jarvis, move Chrome to display 2"). Wake words are configurable.
-* **Ctrl+Alt+J** – listen now · **Ctrl+Alt+K** – type to Jarvis (island input) · click the glowing core · tray icon.
-* Wake engines: `speech` (free, uses Google recognition), `porcupine` (offline; set `PORCUPINE_ACCESS_KEY`, uses
-  `Frontend/Voice/Jarvis.ppn`), `off`.
+Say **"Jarvis ..."** or **"Null ..."**, press **Ctrl+Alt+J** (listen) / **Ctrl+Alt+K** (type), click the orb, or use the tray icon.
+**Dynamic Island:** click the idle pill to type (it shrinks back if you type nothing for ~5 s) - **double-click it to open the main window.**
 
-## Dynamic Island
-A black pill at the top-centre of the display your cursor is on (or primary / a chosen display). It morphs between
-listening (live waveform), thinking, results with rich cards (weather, timer ring, volume bars, window moved,
-displays, system stats), reminder/timer notifications (Dismiss / Snooze) and type-to-ask. Hover pauses auto-dismiss.
+## AI: providers, fallback, local
+* Roles: **Cohere** is preferred for understanding commands, **Groq** for chat (change in Settings). Either falls back to the other,
+  then to **Ollama** (local), then OpenAI-compatible if set.
+* **Model discovery:** the app asks each provider which models YOUR key can use - no more hard-coded names that return 404.
+* **Fallback error counter:** per-provider ok/failed counts, last error and an automatic cooldown (a failing provider is skipped for a few
+  minutes instead of slowing every request). See Settings > AI, the title-bar AI pill, or say "AI status". Chat bubbles show "via Cohere - backup".
+* **Groq 404 `model_not_found`** for every model means the key's *project* has no model access: console.groq.com > Settings > Limits
+  (enable models) or create a key in another project. Settings > AI > Test tells you exactly this.
+* **Local AI:** Settings > AI > Local AI: start Ollama, see your hardware-based recommendation, download a model, set "Where AI runs" to Local only.
+  Say "use local AI" / "use cloud AI" any time.
 
-## What it can do
-Apps & windows (open / switch / minimise / maximise / restore / close-politely), **multi-display**
-(move to display N or next, snap left/right/top/bottom/corners/centre/full, list displays & windows, show desktop,
-alt-tab, virtual desktops), system (volume, mute, brightness, media keys, screenshot of all displays, lock, sleep,
-battery & stats, settings pages), productivity (timers, reminders, notes, calculator), web (weather, news/realtime
-answers, Google/YouTube search, play), creation (write content, generate images), typing/keys/scroll helpers,
-messaging via WhatsApp/Telegram desktop apps, and free-form chat with an LLM.
-Compound commands work: "open Spotify and set a timer for 10 minutes".
+## Microphone (one source of truth)
+A single audio hub owns the mic. States everywhere in the UI: **Off** (device released) / **On** / **Listening** / **Problem**.
+Master switch: title-bar "Mic" pill, Settings > Voice, tray menu, or say "stop listening". It also fixes cut-off commands ("close the ...") by
+waiting for the rest of the sentence, and never hears Jarvis's own voice.
 
-## Safety — no deletion, by design
-Requests to delete/erase/uninstall/wipe/clear files, folders, apps, history or data are refused at three layers
-(user text, AI decision, no executor exists). Generated files never overwrite existing ones; reminders are only
-marked done; "close" only sends WM_CLOSE so apps still ask you to save.
-Lock and sleep are the only power actions (no shutdown/restart).
+## Highlights
+Displays & windows with real app icons, drag-and-drop between displays, snap/move/focus/close controls, "identify displays" - Device page with the
+full hardware report - screenshots (all displays / one display / one window / region) with preview - installed-app index (says honestly when an app
+isn't installed) - browser tasks open in the island with a countdown and a browser/app picker - reminders and timers are **spoken** - tooltips on every control.
 
-## Layout
-`main.py` entry · `Backend/` (Engine, Skills, WindowControl, SystemControl, LLM, Safety, Wake, STT/TTS …) ·
-`Frontend/GUI/` (HUD window, pages, island, widgets) · `Frontend/Icons/` (Feather "Fi" icons, MIT) ·
-`Data/` (chat log, notes, content, images, logs).
+## Safety - no deletion, by design
+Delete/erase/uninstall/wipe/clear requests are refused at three layers (your text, the AI's decision, no executor exists). New files never overwrite
+old ones; closing an app only asks it to close; Lock and Sleep are the only power actions.
 
 ## Troubleshooting
-* Logs: `Data/Logs/jarvis.log`. Errors also appear as toasts, chat error bubbles (with Retry) and in the island.
-* PyAudio install fails → `pip install pipwin && pipwin install pyaudio`, or use a prebuilt wheel.
-* Hotkeys need the `keyboard` package; some corporate/anti-cheat setups block global hooks.
-* Brightness on external monitors: `pip install screen-brightness-control`.
+Logs: `Data/Logs/jarvis.log`; native crashes: `Data/Logs/crash.log`. PyAudio on Windows: `pip install pipwin && pipwin install pyaudio`.

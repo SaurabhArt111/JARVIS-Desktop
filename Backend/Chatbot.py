@@ -2,7 +2,6 @@
 """Conversational brain with persistent (append-only) memory."""
 import datetime
 import json
-import os
 import re
 import threading
 
@@ -14,15 +13,34 @@ _messages = None
 CONTEXT_TURNS = 16
 
 
+JSONL_PATH = CHATLOG_PATH.with_suffix(".jsonl")
+MAX_IN_MEMORY = 300
+
+
 def _load():
+    """History = legacy ChatLog.json (read-only) + ChatLog.jsonl (append-only). Only the tail is kept in memory."""
     global _messages
     if _messages is None:
+        msgs = []
         try:
             with open(CHATLOG_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            _messages = [m for m in data if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
+                msgs += [m for m in json.load(f) if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
         except Exception:
-            _messages = []
+            pass
+        try:
+            with open(JSONL_PATH, "r", encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        m = json.loads(line)
+                        if m.get("role") in ("user", "assistant"):
+                            msgs.append(m)
+                    except Exception:
+                        continue          # a corrupt line never breaks the history
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            log.warning("Could not read chat log: %s", e)
+        _messages = msgs[-MAX_IN_MEMORY:]
     return _messages
 
 
@@ -31,20 +49,16 @@ def history():
         return list(_load())
 
 
-def _save():
-    try:
-        tmp = str(CHATLOG_PATH) + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(_messages, f, indent=2, ensure_ascii=False)
-        os.replace(tmp, CHATLOG_PATH)
-    except Exception as e:
-        log.warning("Could not save chat log: %s", e)
-
-
 def remember(role: str, content: str):
     with _lock:
         _load().append({"role": role, "content": content})
-        _save()
+        del _messages[:-MAX_IN_MEMORY]
+        try:
+            with open(JSONL_PATH, "a", encoding="utf-8") as f:    # append-only: never rewrites or truncates
+                f.write(json.dumps({"role": role, "content": content, "ts": datetime.datetime.now().isoformat(timespec="seconds")},
+                                   ensure_ascii=False) + "\n")
+        except Exception as e:
+            log.warning("Could not save chat log: %s", e)
 
 
 def system_prompt() -> str:

@@ -1,34 +1,66 @@
 # -*- coding: utf-8 -*-
-"""Text to speech (edge-tts neural voices, pyttsx3 offline fallback) with barge-in stop()."""
-import asyncio
-import re
-import threading
+"""Text to speech.
 
-from Backend import Config
+* edge-tts neural voices, **pipelined**: the first sentence is synthesised and starts playing while the next
+  sentences are synthesised in the background (much lower time-to-first-audio on long answers).
+* Fallbacks: Windows built-in SAPI (via PowerShell, no extra packages) or pyttsx3 when edge-tts / the network fails.
+* stop() is instant (barge-in) and generation-safe. Everything is logged and counted in Health.
+"""
+import asyncio
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+
+from Backend import Config, Health
 from Backend.Config import DATA_DIR, log
 
-SPEECH_FILE = DATA_DIR / "speech.mp3"
+FILES = [DATA_DIR / f"speech_{c}.mp3" for c in "abc"]       # rotated & overwritten, never deleted
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200d]+")
-_stop = threading.Event()
-_speaking = threading.Event()
 _lock = threading.Lock()
-
-POINTERS = ["The rest of the answer is on your screen.", "You'll find the full answer in the chat.",
-            "I've put the details on screen for you."]
+_gen = 0
+_speaking = threading.Event()
+_proc = None
+_mixer_ok = None
+POINTERS = ["The rest of the answer is on your screen.", "You'll find the full answer in the chat."]
 
 
 def clean_for_speech(text: str) -> str:
     text = _EMOJI.sub("", str(text))
     text = re.sub(r"```.*?```", " code omitted. ", text, flags=re.S)
     text = re.sub(r"https?://\S+", "link", text)
+    text = re.sub(r"[*_#`>]+", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
-def shorten(text: str) -> str:
+def shorten(text: str, max_sentences=7, max_chars=900) -> str:
     sents = re.split(r"(?<=[.!?])\s+", text)
-    if len(sents) > 6 or len(text) > 600:
-        return " ".join(sents[:3]) + " " + POINTERS[len(text) % len(POINTERS)]
+    if len(sents) > max_sentences or len(text) > max_chars:
+        out, n = [], 0
+        for s in sents:
+            if n + len(s) > max_chars * 0.6 or len(out) >= 4:
+                break
+            out.append(s); n += len(s)
+        return " ".join(out or sents[:2]) + " " + POINTERS[len(text) % 2]
     return text
+
+
+def chunks(text: str):
+    """First chunk = first sentence (fast start); later sentences are grouped to ~200 chars."""
+    sents = [s for s in re.split(r"(?<=[.!?])\s+", text) if s]
+    if not sents:
+        return []
+    out, cur = [sents[0]], ""
+    for s in sents[1:]:
+        if len(cur) + len(s) < 200:
+            cur = (cur + " " + s).strip()
+        else:
+            out.append(cur); cur = s
+    if cur:
+        out.append(cur)
+    return out
 
 
 def is_speaking() -> bool:
@@ -36,67 +68,144 @@ def is_speaking() -> bool:
 
 
 def stop():
-    _stop.set()
+    global _gen, _proc
+    _gen += 1
     try:
         import pygame
         if pygame.mixer.get_init():
             pygame.mixer.music.stop()
     except Exception:
         pass
+    p = _proc
+    if p and p.poll() is None:
+        try:
+            p.terminate()
+        except Exception:
+            pass
 
 
-async def _synth(text):
+def _mixer():
+    """Initialise pygame's mixer once, matched to edge-tts (24 kHz mono)."""
+    global _mixer_ok
+    if _mixer_ok is None:
+        try:
+            import pygame
+            pygame.mixer.pre_init(24000, -16, 1, 1024)
+            pygame.mixer.init()
+            _mixer_ok = True
+        except Exception as e:
+            log.warning("Audio output unavailable via pygame: %s", e)
+            Health.fail("tts", f"pygame mixer: {e}", "error")
+            _mixer_ok = False
+    return _mixer_ok
+
+
+def warmup():
+    threading.Thread(target=_mixer, daemon=True, name="tts-warmup").start()
+
+
+async def _synth(text, path):
     import edge_tts
-    com = edge_tts.Communicate(text, Config.get("AssistantVoice", "en-GB-RyanNeural"), rate="+8%")
-    await asyncio.wait_for(com.save(str(SPEECH_FILE)), timeout=25)
+    com = edge_tts.Communicate(text, Config.get("AssistantVoice", "en-GB-RyanNeural"), rate="+6%")
+    await asyncio.wait_for(com.save(str(path)), timeout=20)
 
 
-def _play_file():
+def _play(path, gen) -> bool:
     import pygame
-    if not pygame.mixer.get_init():
-        pygame.mixer.init()
-    pygame.mixer.music.load(str(SPEECH_FILE))
+    pygame.mixer.music.load(str(path))
     pygame.mixer.music.play()
     while pygame.mixer.music.get_busy():
-        if _stop.is_set():
+        if gen != _gen:
             pygame.mixer.music.stop()
-            break
-        pygame.time.wait(40)
+            return False
+        time.sleep(0.03)
     try:
-        pygame.mixer.music.unload()    # release the file handle
+        pygame.mixer.music.unload()
     except Exception:
         pass
+    return True
 
 
-def _fallback(text):
-    import pyttsx3
-    eng = pyttsx3.init()
-    eng.say(text)
-    eng.runAndWait()
+def _sapi(text, gen) -> bool:
+    """Offline fallback: Windows SAPI through PowerShell (text sent via stdin), else pyttsx3."""
+    global _proc
+    if sys.platform == "win32":
+        try:
+            ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                  "$s.Rate = 1; $s.Speak([Console]::In.ReadToEnd())")
+            _proc = subprocess.Popen(["powershell", "-NoProfile", "-Command", ps], stdin=subprocess.PIPE,
+                                     creationflags=0x08000000, text=True)
+            _proc.communicate(text, timeout=60)
+            return gen == _gen
+        except Exception as e:
+            log.info("SAPI fallback failed: %s", e)
+    try:
+        import pyttsx3
+        eng = pyttsx3.init(); eng.say(text); eng.runAndWait()
+        return True
+    except Exception as e:
+        log.info("pyttsx3 fallback failed: %s", e)
+    return False
 
 
 def speak(text: str, on_start=lambda: None, on_end=lambda: None) -> bool:
-    """Blocking. Returns True if audio was played. Never raises."""
+    """Blocking. Returns True if something was spoken. Never raises."""
+    global _gen
     text = shorten(clean_for_speech(text))
-    if not text:
+    parts = chunks(text)
+    if not parts:
         return False
+    stop()                                   # interrupt anything still talking
     with _lock:
-        _stop.clear()
+        gen = _gen
         _speaking.set()
+        t0 = time.time()
+        started = False
         try:
             on_start()
-            try:
-                asyncio.run(_synth(text))
-                _play_file()
-                return True
-            except Exception as e:
-                log.info("edge-tts path failed (%s); trying offline voice", e)
-                try:
-                    _fallback(text)
-                    return True
-                except Exception as e2:
-                    log.info("offline voice failed: %s", e2)
-                    return False
+            if not _mixer():
+                return _sapi(text, gen)
+            q = queue.Queue(maxsize=1)
+
+            def producer():
+                for i, part in enumerate(parts):
+                    if gen != _gen:
+                        break
+                    try:
+                        path = FILES[i % 3]
+                        asyncio.run(_synth(part, path))
+                        q.put((path, part))
+                    except Exception as e:
+                        Health.fail("tts", f"edge-tts: {e}", "network")
+                        log.warning("edge-tts failed (%s: %s)", e.__class__.__name__, e)
+                        q.put((None, " ".join(parts[i:])))      # hand the rest to the fallback voice
+                        return
+                q.put(None)
+
+            threading.Thread(target=producer, daemon=True, name="tts-producer").start()
+            spoke = False
+            while True:
+                item = q.get()
+                if item is None or gen != _gen:
+                    break
+                path, rest = item
+                if path is None:
+                    spoke = _sapi(rest, gen) or spoke
+                    Health.fell_back("tts")
+                    break
+                if not started:
+                    started = True
+                    log.info("TTS first audio after %.2fs", time.time() - t0)
+                if not _play(path, gen):
+                    break
+                spoke = True
+            if spoke:
+                Health.ok("tts", (time.time() - t0) * 1000)
+            return spoke
+        except Exception as e:
+            Health.fail("tts", str(e), "error")
+            log.exception("TTS failed")
+            return False
         finally:
             _speaking.clear()
             on_end()

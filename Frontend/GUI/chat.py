@@ -2,76 +2,91 @@
 """Chat bubbles, typing indicator, scrollable chat view and toast notifications."""
 import datetime
 import html
-import math
 import re
 
-from PyQt5.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QGuiApplication, QPainter
-from PyQt5.QtWidgets import (QApplication, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                             QSizePolicy, QVBoxLayout, QWidget)
+from PyQt5.QtCore import QEasingCurve, QPropertyAnimation, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QGuiApplication, QLinearGradient, QPainter, QPen
+from PyQt5.QtWidgets import (QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
+                             QVBoxLayout, QWidget)
 
-from Backend import Config
+from Backend import Config, LLM
 from . import cards, icons, theme
 from .widgets import IconButton
 
 
 def rich(text: str) -> str:
-    """Escape, then render ``` code blocks``` and `inline code`, newlines and bare links."""
     t = html.escape(text)
-    t = re.sub(r"```(?:\w+)?\n?(.*?)```", lambda m: f'<pre style="background:{theme.C["bg"]};padding:8px;font-family:Consolas,monospace;">{m.group(1)}</pre>', t, flags=re.S)
-    t = re.sub(r"`([^`]+)`", lambda m: f'<span style="font-family:Consolas,monospace;background:{theme.C["bg"]};">&nbsp;{m.group(1)}&nbsp;</span>', t)
+    t = re.sub(r"```(?:\w+)?\n?(.*?)```", lambda m: f'<pre style="background:{theme.C["bg2"]};padding:8px;font-family:Consolas,monospace;">{m.group(1)}</pre>', t, flags=re.S)
+    t = re.sub(r"`([^`]+)`", lambda m: f'<span style="font-family:Consolas,monospace;background:{theme.C["bg2"]};">&nbsp;{m.group(1)}&nbsp;</span>', t)
     t = re.sub(r"(https?://[^\s<]+)", rf'<a style="color:{theme.C["accent"]}" href="\1">\1</a>', t)
     return t.replace("\n", "<br>")
 
 
 class Avatar(QLabel):
-    def __init__(self, name, colorkey):
+    """Assistant = small gradient orb; user = initial on a soft circle; problems = tinted icon."""
+
+    def __init__(self, kind, letter="", icon=None, key="accent"):
         super().__init__()
         self.setFixedSize(34, 34)
-        self._name, self._ck = name, colorkey
+        self.kind, self.letter, self.icon, self.key = kind, letter, icon, key
 
     def paintEvent(self, _):
         p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
-        c = QColor(theme.C[self._ck])
-        p.setBrush(QColor(c.red(), c.green(), c.blue(), 40)); p.setPen(c)
-        p.drawEllipse(QRectF(1, 1, 32, 32))
-        p.drawPixmap(8, 8, icons.pixmap(self._name, theme.C[self._ck], 18))
+        r = QRectF(1, 1, 32, 32)
+        if self.kind == "assistant":
+            g = QLinearGradient(0, 0, 34, 34); g.setColorAt(0, QColor(theme.C["accent"])); g.setColorAt(1, QColor(theme.C["accent2"]))
+            p.setBrush(g); p.setPen(Qt.NoPen); p.drawEllipse(r)
+            p.drawPixmap(8, 8, icons.pixmap("cpu", "#FFFFFF", 18, 2.0))
+        elif self.kind == "issue":
+            c = QColor(theme.C[self.key])
+            p.setBrush(QColor(c.red(), c.green(), c.blue(), 40)); p.setPen(Qt.NoPen); p.drawEllipse(r)
+            p.drawPixmap(8, 8, icons.pixmap(self.icon or "alert-triangle", theme.C[self.key], 18))
+        else:
+            p.setBrush(QColor(theme.C["user"])); p.setPen(Qt.NoPen); p.drawEllipse(r)
+            p.setPen(QColor(theme.C["accent"])); p.setFont(theme.font(12, True)); p.drawText(r, Qt.AlignCenter, (self.letter or "?")[:1].upper())
 
 
 class Bubble(QFrame):
     retry = pyqtSignal()
 
-    def __init__(self, role, text, icon="cpu", ok=True, card=None, kind="chat", retryable=False, ts=None):
+    def __init__(self, role, text, icon="cpu", ok=True, card=None, kind="chat", retryable=False, ts=None, provider=None, fallback=False, auto=True):
         super().__init__()
         user = role == "user"
         err = not ok and not user
         blocked = kind == "blocked"
-        ck = "err" if err else ("warn" if blocked else ("accent" if not user else "accent2"))
-        self._user, self._ck = user, ck
+        self._user, self._issue = user, (err or blocked)
+        key = "err" if err else ("warn" if blocked else "accent")
+        self._key = key
         outer = QHBoxLayout(self); outer.setContentsMargins(6, 4, 6, 4); outer.setSpacing(10)
-        av = Avatar("user" if user else icon if (err or blocked) else "cpu", ck)
-        body = QVBoxLayout(); body.setSpacing(5)
         name = Config.username() if user else Config.assistant_name()
-        head = QLabel(f"{name.upper()}  <span style='color:{theme.C['muted']}'>·  {(ts or datetime.datetime.now()).strftime('%I:%M %p').lstrip('0')}</span>")
-        head.setFont(theme.font(8.5, True, spacing=1.2)); head.setStyleSheet(f"color:{theme.C[ck]}; background:transparent;")
+        av = Avatar("user", name) if user else (Avatar("issue", icon=icon, key=key) if self._issue else Avatar("assistant"))
+        body = QVBoxLayout(); body.setSpacing(4)
+        head = QLabel(f"<b>{html.escape(name)}</b>  <span style='color:{theme.C['muted']}'>{(ts or datetime.datetime.now()).strftime('%I:%M %p').lstrip('0')}</span>")
+        head.setFont(theme.font(9)); head.setStyleSheet(f"color:{theme.C['text']}; background:transparent;")
         self.msg = QLabel(rich(text))
         self.msg.setTextFormat(Qt.RichText); self.msg.setWordWrap(True)
         self.msg.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
         self.msg.setOpenExternalLinks(True)
-        self.msg.setFont(theme.font())
-        self.msg.setStyleSheet("background: transparent;")
+        self.msg.setFont(theme.font()); self.msg.setStyleSheet("background: transparent;")
         body.addWidget(head); body.addWidget(self.msg)
-        cw = cards.build(card) if card else None
+        cw = cards.build(card, auto=auto) if card else None
         if cw:
-            holder = QFrame(); holder.setObjectName("cardholder"); holder.setStyleSheet(f"QFrame#cardholder{{background:{theme.C['bg']}; border:1px solid {theme.C['border']}; border-radius:10px;}}")
-            hl = QVBoxLayout(holder); hl.setContentsMargins(12, 10, 12, 10); hl.addWidget(cw)
+            holder = QFrame(); holder.setObjectName("cardholder")
+            holder.setStyleSheet(f"QFrame#cardholder{{background:{theme.C['bg2'] if theme.dark else theme.C['panel2']}; border:1px solid {theme.C['border']}; border-radius:12px;}}")
+            hl = QVBoxLayout(holder); hl.setContentsMargins(14, 12, 14, 12); hl.addWidget(cw)
             body.addWidget(holder)
+        if provider and not user and kind == "chat":
+            cap = QLabel(f"via {LLM.NAMES.get(provider, provider)}" + ("  ·  backup" if fallback else ""))
+            cap.setFont(theme.font(8)); cap.setStyleSheet(f"color:{theme.C['warn'] if fallback else theme.C['muted']}; background:transparent;")
+            cap.setToolTip("Which AI answered\nIf this says 'backup', your first-choice AI failed and another one took over.")
+            body.addWidget(cap)
         if retryable:
-            b = QPushButton("  Retry"); b.setProperty("kind", "ghost"); b.setCursor(Qt.PointingHandCursor)
-            b.setIcon(icons.icon("refresh-cw", theme.C["accent"], 14)); b.clicked.connect(self.retry.emit)
-            b.setFixedWidth(100); body.addWidget(b)
+            b = QPushButton("  Try again"); b.setProperty("kind", "ghost"); b.setCursor(Qt.PointingHandCursor)
+            b.setIcon(icons.icon("refresh-cw", theme.C["accent"], 14)); b.clicked.connect(self.retry.emit); b.setFixedWidth(120)
+            b.setToolTip("Try again\nSend your last message again.")
+            body.addWidget(b)
         wrap = QWidget(); wl = QVBoxLayout(wrap); wl.setContentsMargins(0, 0, 0, 0); wl.addLayout(body)
-        self.copy_btn = IconButton("copy", "Copy", 14, box=26)
+        self.copy_btn = IconButton("copy", "Copy\nCopy this message to the clipboard.", 14, box=26)
         self.copy_btn.clicked.connect(lambda: QGuiApplication.clipboard().setText(text))
         self.copy_btn.hide()
         if user:
@@ -79,12 +94,12 @@ class Bubble(QFrame):
             wrap.setMaximumWidth(620)
         else:
             outer.addWidget(av, 0, Qt.AlignTop); outer.addWidget(wrap, 0); outer.addWidget(self.copy_btn, 0, Qt.AlignTop); outer.addStretch(1)
-            wrap.setMaximumWidth(760)
+            wrap.setMaximumWidth(780)
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         self._wrap = wrap
-        wrap.setMinimumWidth(min(380, 40 + 9 * max(len(text), 20)))
+        wrap.setMinimumWidth(min(400, 60 + 8 * max(len(text), 24)))
         fx = QGraphicsOpacityEffect(self); fx.setOpacity(0); self.setGraphicsEffect(fx)
-        a = QPropertyAnimation(fx, b"opacity", self); a.setDuration(260); a.setStartValue(0); a.setEndValue(1)
+        a = QPropertyAnimation(fx, b"opacity", self); a.setDuration(240); a.setStartValue(0); a.setEndValue(1)
         a.setEasingCurve(QEasingCurve.OutCubic); a.finished.connect(lambda: self.setGraphicsEffect(None)); a.start()
         self._anim = a
 
@@ -96,31 +111,32 @@ class Bubble(QFrame):
 
     def paintEvent(self, _):
         p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
-        wrap_g = self._wrap.geometry().adjusted(-12, -8, 12, 8)
-        c = QColor(theme.C[self._ck])
-        fill = QColor(theme.C["user"]) if self._user else QColor(theme.C["panel"])
-        fill.setAlpha(230)
-        p.setBrush(fill)
-        p.setPen(QColor(c.red(), c.green(), c.blue(), 90 if not self._user else 60))
-        p.drawRoundedRect(QRectF(wrap_g), 12, 12)
+        r = QRectF(self._wrap.geometry()).adjusted(-14, -8, 14, 8)
+        if self._user:
+            p.setBrush(QColor(theme.C["user"])); p.setPen(Qt.NoPen)
+        else:
+            p.setBrush(QColor(theme.C["panel"]))
+            c = QColor(theme.C[self._key]) if self._issue else QColor(theme.C["border"])
+            p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), 150 if self._issue else 255), 1))
+        p.drawRoundedRect(r, 16, 16)
 
 
 class Typing(QFrame):
     def __init__(self):
         super().__init__()
         lay = QHBoxLayout(self); lay.setContentsMargins(6, 4, 6, 4); lay.setSpacing(10)
-        lay.addWidget(Avatar("cpu", "accent"), 0, Qt.AlignTop)
-        self.lbl = QLabel("thinking"); self.lbl.setFont(theme.font(10, True, spacing=1)); self.lbl.setStyleSheet(f"color:{theme.C['muted']}; background:transparent;")
+        lay.addWidget(Avatar("assistant"), 0, Qt.AlignTop)
+        self.lbl = QLabel("Thinking"); self.lbl.setFont(theme.font(10)); self.lbl.setStyleSheet(f"color:{theme.C['muted']}; background:transparent;")
         lay.addWidget(self.lbl); lay.addStretch()
-        self._n = 0
+        self._n, self._base = 0, "Thinking"
         self._t = QTimer(self); self._t.timeout.connect(self._tick); self._t.start(380)
 
     def set_text(self, text):
-        self._base = text; 
+        self._base = text
 
     def _tick(self):
         self._n = (self._n + 1) % 4
-        self.lbl.setText(getattr(self, "_base", "thinking") + "." * self._n)
+        self.lbl.setText(self._base + "." * self._n)
 
 
 class ChatView(QScrollArea):
@@ -129,9 +145,10 @@ class ChatView(QScrollArea):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.host = QWidget(); self.host.setStyleSheet("background: transparent;")
-        self.lay = QVBoxLayout(self.host); self.lay.setContentsMargins(14, 14, 14, 14); self.lay.setSpacing(6)
+        self.lay = QVBoxLayout(self.host); self.lay.setContentsMargins(10, 14, 10, 14); self.lay.setSpacing(8)
         self.lay.addStretch(1)
         self.setWidget(self.host)
         self._typing = None
@@ -157,10 +174,10 @@ class ChatView(QScrollArea):
         self.lay.insertWidget(self.lay.count() - 1, b)
         self._stick_pending = True
         QTimer.singleShot(30, self._stick)
-        QTimer.singleShot(400, lambda: setattr(self, "_stick_pending", False))
+        QTimer.singleShot(500, lambda: setattr(self, "_stick_pending", False))
         return b
 
-    def show_typing(self, text="thinking"):
+    def show_typing(self, text="Thinking"):
         if self._typing is None:
             self._typing = Typing(); self.lay.insertWidget(self.lay.count() - 1, self._typing)
         self._typing.set_text(text)
@@ -177,11 +194,11 @@ class Toast(QFrame):
     def __init__(self, level, title, msg, parent):
         super().__init__(parent)
         key = {"info": "accent", "success": "ok", "warn": "warn", "error": "err"}.get(level, "accent")
-        ic = {"info": "info", "success": "check-circle", "warn": "alert-triangle", "error": "x-octagon"}.get(level, "info")
+        ic = {"info": "info", "success": "check-circle", "warn": "alert-triangle", "error": "alert-octagon"}.get(level, "info")
         c = theme.C[key]
-        self.setStyleSheet(f"QFrame#toast{{background:{theme.C['panel2']}; border:1px solid {c}; border-left:4px solid {c}; border-radius:10px;}}")
-        self.setObjectName("toast"); self.setFixedWidth(340)
-        lay = QHBoxLayout(self); lay.setContentsMargins(14, 12, 14, 12); lay.setSpacing(12)
+        self.setObjectName("toast"); self.setFixedWidth(360)
+        self.setStyleSheet(f"QFrame#toast{{background:{theme.C['panel']}; border:1px solid {theme.C['border']}; border-radius:14px;}}")
+        lay = QHBoxLayout(self); lay.setContentsMargins(14, 12, 16, 12); lay.setSpacing(12)
         i = QLabel(); i.setPixmap(icons.pixmap(ic, c, 22)); i.setStyleSheet("background:transparent; border:none;")
         col = QVBoxLayout(); col.setSpacing(2)
         t = QLabel(title); t.setFont(theme.font(10.5, True)); t.setStyleSheet("background:transparent; border:none;")
@@ -205,8 +222,7 @@ class ToastHost(QWidget):
             self._layout()
         return False
 
-    def show_toast(self, level, title, msg, ms=5000):
-        # de-duplicate identical messages
+    def show_toast(self, level, title, msg, ms=5500):
         for t, _ in self._items:
             if getattr(t, "_key", None) == (title, msg):
                 return
@@ -221,6 +237,8 @@ class ToastHost(QWidget):
 
     def _dismiss(self, t):
         fx = t.graphicsEffect()
+        if fx is None:
+            return
         a = QPropertyAnimation(fx, b"opacity", t); a.setDuration(260); a.setStartValue(1); a.setEndValue(0)
         a.finished.connect(lambda: self._remove(t)); a.start(); t._out = a
 

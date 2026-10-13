@@ -12,7 +12,8 @@ from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidg
 
 from Backend import Config, SystemControl
 from . import icons, theme
-from .widgets import Divider, Gauge, HudPanel, IconButton, Orb, Sparkline, _STATE_LABEL
+from PyQt5.QtGui import QFont
+from .widgets import Card as HudPanel, Divider, Gauge, IconButton, Orb, Sparkline, _STATE_LABEL
 
 
 def _lbl(text="", pt=None, bold=False, role=None, mono=False, spacing=0, color=None):
@@ -48,7 +49,7 @@ class HomePage(QWidget):
         left.addWidget(sysp)
 
         netp = HudPanel("Network", "activity")
-        self.up_l, self.dn_l = _lbl("▲ 0 KB/s", 10, True, color="ok"), _lbl("▼ 0 KB/s", 10, True, color="accent")
+        self.up_l, self.dn_l = _lbl("↑  Upload  0 KB/s", 10, True, color="ok"), _lbl("↓  Download  0 KB/s", 10, True, color="accent")
         self.up_s, self.dn_s = Sparkline("ok"), Sparkline("accent")
         for w in (self.dn_l, self.dn_s, self.up_l, self.up_s):
             netp.body.addWidget(w)
@@ -59,25 +60,25 @@ class HomePage(QWidget):
         self.disp.body.addLayout(self.disp_list)
         left.addWidget(self.disp)
         left.addStretch(1)
-        lw = QWidget(); lw.setLayout(left); lw.setFixedWidth(330)
+        lw = QWidget(); lw.setLayout(left); lw.setFixedWidth(340)
         root.addWidget(lw)
 
         # ---------------------------------------------------------- center
         mid = QVBoxLayout(); mid.setSpacing(4)
-        self.clock = _lbl("", 38, True, mono=True, spacing=3, color="text")
+        self.clock = QLabel(); self.clock.setFont(theme.font(46, weight=QFont.Light)); self.clock.setStyleSheet(f"color:{theme.C['text']}; background:transparent;")
         self.clock.setAlignment(Qt.AlignCenter)
-        self.date = _lbl("", 11, False, role="muted", spacing=2)
+        self.date = _lbl("", 11, False, role="muted")
         self.date.setAlignment(Qt.AlignCenter)
         mid.addWidget(self.clock); mid.addWidget(self.date)
         self.orb = Orb(); self.orb.clicked.connect(self.micClicked.emit)
         mid.addWidget(self.orb, 1)
-        self.state_l = _lbl("STANDBY", 13, True, spacing=5, color="accent"); self.state_l.setAlignment(Qt.AlignCenter)
+        self.state_l = _lbl("Ready", 14, True, color="accent"); self.state_l.setAlignment(Qt.AlignCenter)
         self.live = _lbl("", 11, color="muted"); self.live.setAlignment(Qt.AlignCenter); self.live.setWordWrap(True)
         self.hint = _lbl("", 9.5, color="muted"); self.hint.setAlignment(Qt.AlignCenter)
         mid.addWidget(self.state_l); mid.addWidget(self.live); mid.addWidget(self.hint)
         qa = HudPanel("Quick actions", "zap")
         row = QHBoxLayout(); row.setSpacing(4)
-        actions = [("volume-x", "Mute / unmute", "mute"), ("volume-1", "Volume down", "volume down"), ("volume-2", "Volume up", "volume up"),
+        actions = [("volume-x", "Mute / unmute", "toggle mute"), ("volume-1", "Volume down", "volume down"), ("volume-2", "Volume up", "volume up"),
                    ("moon", "Brightness down", "brightness down"), ("sun", "Brightness up", "brightness up"),
                    ("skip-back", "Previous track", "previous track"), ("play-circle", "Play / pause", "play pause"),
                    ("skip-forward", "Next track", "next track"), ("camera", "Screenshot", "take a screenshot"),
@@ -113,17 +114,22 @@ class HomePage(QWidget):
         self._net_last = psutil.net_io_counters(); self._gpu = None
         self._tick = QTimer(self); self._tick.timeout.connect(self._update); self._tick.start(1000)
         self._gpu_t = QTimer(self); self._gpu_t.timeout.connect(self._poll_gpu); self._gpu_t.start(3000)
+        self.g_cpu.setToolTip("CPU load\nHow busy the processor is right now.")
+        self.g_ram.setToolTip("Memory\nRAM currently in use.")
+        self.g_disk.setToolTip("Disk\nSpace used on your main drive.")
+        self.g_x.setToolTip("GPU or battery\nGraphics load (NVIDIA) or battery level.")
+        self.orb.setToolTip("Talk to Jarvis\nClick to start or stop listening.")
         self._update(); self._poll_gpu(); self.refresh_displays(); self.set_hint()
 
     # --------------------------------------------------------------- live
     def set_hint(self):
         w = Config.wake_words()
         hk = Config.get("Hotkey", "ctrl+alt+j").upper().replace("+", " + ")
-        self.hint.setText(f"Say “{' / '.join(x.title() for x in w[:2])}”   ·   {hk}   ·   click the core")
+        self.hint.setText(f"Say “{' / '.join(x.title() for x in w[:2])}”   ·   press {hk}   ·   or click the orb")
 
     def set_state(self, state):
         self.orb.set_state(state)
-        key = {"idle": "accent", "listening": "ok", "thinking": "warn", "speaking": "accent2", "error": "err"}[state]
+        key = {"idle": "accent", "listening": "accent", "thinking": "accent2", "speaking": "accent", "error": "err"}[state]
         self.state_l.setText(_STATE_LABEL[state])
         self.state_l.setStyleSheet(f"color:{theme.C[key]}; background:transparent;")
         if state == "idle":
@@ -139,8 +145,8 @@ class HomePage(QWidget):
 
     def _update(self):
         n = datetime.datetime.now()
-        self.clock.setText(n.strftime("%H:%M:%S"))
-        self.date.setText(n.strftime("%A  ·  %d %B %Y").upper())
+        self.clock.setText(n.strftime("%H:%M"))
+        self.date.setText(n.strftime("%A, %d %B %Y"))
         self.g_cpu.set_value(psutil.cpu_percent())
         vm = psutil.virtual_memory()
         self.g_ram.set_value(vm.percent, f"{vm.used / 2**30:.1f}/{vm.total / 2**30:.0f} GB")
@@ -164,7 +170,7 @@ class HomePage(QWidget):
         self._net_last = cur
         self.up_s.push(up); self.dn_s.push(dn)
         fmt = lambda v: f"{v:,.0f} KB/s" if v < 1024 else f"{v / 1024:.1f} MB/s"
-        self.up_l.setText(f"▲ UPLOAD  {fmt(up)}"); self.dn_l.setText(f"▼ DOWNLOAD  {fmt(dn)}")
+        self.up_l.setText(f"↑  Upload  {fmt(up)}"); self.dn_l.setText(f"↓  Download  {fmt(dn)}")
         self._refresh_timers()
 
     def _refresh_timers(self):
@@ -223,4 +229,5 @@ class HomePage(QWidget):
     def refresh_theme(self):
         for b in self._qa_buttons:
             b.refresh()
+        self.clock.setStyleSheet(f"color:{theme.C['text']}; background:transparent;")
         self.set_hint()

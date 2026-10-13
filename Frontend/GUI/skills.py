@@ -4,16 +4,17 @@ from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from . import icons, theme
-from .widgets import Divider, HudPanel
+from .widgets import Card as HudPanel, Divider
 
 CATALOG = [
     ("Apps & windows", "layout", ["Open Chrome", "Switch to Spotify", "Minimize Notepad", "Maximize this window", "Close Notepad", "What's open?"]),
     ("Multiple displays", "monitor", ["Move Chrome to display 2", "Snap VS Code left", "Move this window to the next display",
                                       "Put Spotify on the right half", "List my displays", "Next desktop"]),
-    ("System control", "sliders", ["Volume up", "Set volume to 40", "Brightness down", "Mute", "Take a screenshot", "Lock my PC", "How's my system?"]),
+    ("System control", "sliders", ["Volume up", "Set volume to 40", "Brightness down", "Mute", "Lock my PC", "How's my system?", "Tell me about my PC", "Open quick settings"]),
+    ("Screenshots & files", "camera", ["Take a screenshot", "Screenshot of display 2", "Screenshot of this window", "Take a snip", "Open downloads folder", "What's on my clipboard?"]),
     ("Productivity", "check-square", ["Set a timer for 10 minutes", "Remind me in 30 minutes to stretch", "Take a note buy milk",
                                       "Read my notes", "What's 15% of 240?", "What are my reminders?"]),
-    ("Web & media", "globe", ["Play lofi beats", "Search for python tutorials", "YouTube funny cats", "What's the weather?", "Latest news about AI", "Next track"]),
+    ("Web & media", "globe", ["Open YouTube", "Play lofi beats", "Search for python tutorials", "YouTube funny cats", "What's the weather?", "Latest news about AI", "Next track"]),
     ("Create & chat", "edit-3", ["Write an email asking my manager for leave", "Generate image of a lion in space", "Tell me a joke",
                                  "Explain quantum computing simply", "Type hello world", "Scroll down"]),
 ]
@@ -24,8 +25,8 @@ class SkillsPage(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        root = QVBoxLayout(self); root.setContentsMargins(22, 18, 22, 18); root.setSpacing(14)
-        t = QLabel("COMMAND LIBRARY"); t.setProperty("role", "caps"); root.addWidget(t)
+        root = QVBoxLayout(self); root.setContentsMargins(26, 22, 26, 22); root.setSpacing(14)
+        t = QLabel("Commands"); t.setProperty("role", "h1"); root.addWidget(t)
         sub = QLabel("Click any command to run it - or say it out loud. Everything below also works by typing.")
         sub.setProperty("role", "muted"); root.addWidget(sub)
         scroll = QScrollArea(); scroll.setWidgetResizable(True)
@@ -37,7 +38,7 @@ class SkillsPage(QWidget):
             for c in cmds:
                 b = QPushButton("  " + c); b.setProperty("kind", "chip"); b.setCursor(Qt.PointingHandCursor)
                 b.setIcon(icons.icon("chevron-right", theme.C["accent"], 14)); b.setStyleSheet("text-align:left;")
-                b.clicked.connect(lambda _=False, x=c: self.commandRequested.emit(x))
+                b.setToolTip(f"Run this\nSends “{c}” as a command."); b.clicked.connect(lambda _=False, x=c: self.commandRequested.emit(x))
                 flow.addWidget(b)
             panel.body.addLayout(flow)
             grid.addWidget(panel, i // 3, i % 3)

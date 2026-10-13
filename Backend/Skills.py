@@ -7,6 +7,7 @@ minutes") are split and executed in order.
 """
 import ast
 import datetime as dt
+import os
 import operator
 import random
 import re
@@ -34,7 +35,7 @@ JOKES = [
 ORD = {"first": 1, "1st": 1, "one": 1, "main": 1, "primary": 1, "second": 2, "2nd": 2, "two": 2, "third": 3, "3rd": 3,
        "three": 3, "fourth": 4, "4th": 4, "four": 4}
 
-VERBS = ("open", "launch", "start", "close", "switch", "go to", "focus", "minimi", "maximi", "restore", "move", "snap", "send",
+VERBS = ("switch to", "use", "turn", "open", "launch", "start", "close", "switch", "go to", "focus", "minimi", "maximi", "restore", "move", "snap", "send",
          "set", "start", "stop", "volume", "mute", "unmute", "turn", "increase", "decrease", "lower", "raise", "brightness",
          "take", "show", "list", "lock", "type", "press", "scroll", "play", "pause", "next", "previous", "remind", "what", "tell",
          "search", "google", "youtube", "read", "calculate", "put", "bring", "hide", "pull", "jump", "make", "put")
@@ -127,21 +128,33 @@ def weather(city=""):
 
 
 # ----------------------------------------------------------------- windows
-def _target_window(name):
+_THIS = ("", "this", "it", "this window", "current", "current window", "active window", "that", "that window", "this app")
+
+
+def _target_window(name, launch=False):
     if not IS_WIN:
         return None, Result.error(WC.UNSUPPORTED)
-    name = (name or "").strip()
-    if name in ("", "this", "it", "this window", "current", "current window", "active window", "that", "that window"):
+    name = (name or "").strip().lower()
+    if name in _THIS:
         w = WC.active_window()
         return (w, None) if w else (None, Result.error("I can't tell which window is active."))
+    if not WC.clean_query(name):
+        return None, Result.error("Which window do you mean? Say the app's name, for example 'close Chrome'.", icon="help-circle")
     w = WC.find_window(name)
-    if not w:
-        return None, Result.error(f"I couldn't find an open window matching '{name}'.", icon="search")
-    return w, None
+    if w:
+        return w, None
+    if launch:                                     # not running yet: open it, wait for its window, then continue
+        r = Automation.open_app(name)
+        if r.ok and (r.card or {}).get("type") != "browse":
+            w = WC.wait_for_window(name, 9.0)
+            if w:
+                w.launched = True
+                return w, None
+    return None, Result.error(f"I don't see {name} open. Say 'open {name}' first.", icon="search")
 
 
 def _win_card(w, verb, extra=None):
-    c = {"type": "window", "title": w.title, "process": w.process, "display": w.monitor, "verb": verb}
+    c = {"type": "window", "title": w.title, "process": w.process, "display": w.monitor, "verb": verb, "exe": getattr(w, "exe", "")}
     c.update(extra or {})
     return c
 
@@ -152,7 +165,7 @@ def _windows_list():
     ws = WC.list_windows()
     if not ws:
         return Result("I don't see any open windows.", icon="layout")
-    items = [{"title": w.title, "process": w.process.replace(".exe", ""), "display": w.monitor, "min": w.minimized} for w in ws[:12]]
+    items = [{"title": w.title, "process": w.process.replace(".exe", ""), "display": w.monitor, "min": w.minimized, "exe": getattr(w, "exe", "")} for w in ws[:12]]
     names = ", ".join(sorted({i["process"].title() for i in items})[:8])
     return Result(f"You have {len(ws)} windows open: {names}.", icon="layout", card={"type": "windows", "items": items})
 
@@ -207,10 +220,14 @@ def _one(t, ctx):
     if r:
         return r
 
-    # ---- weather
-    m = re.match(r"^(?:what(?:'s| is) the |how(?:'s| is) the |show (?:me )?the |tell me the |check the |get the )?weather(?: like)?(?: (?:in|at|for) (.+?))?(?: today| now| right now)?$", t)
-    if m or re.match(r"^(?:is it|will it) (?:going to )?(?:rain|raining|hot|cold|sunny)", t):
-        return weather((m.group(1) if m and m.group(1) else "").strip())
+    # ---- weather ("weather today of Surat", "what's the weather in pune tomorrow", "will it rain")
+    if re.search(r"\bweather\b|\bforecast\b|\btemperature\b", t) and not re.search(r"\b(?:open|settings|app|widget)\b", t) or \
+            re.match(r"^(?:is it|will it) (?:going to )?(?:rain|raining|hot|cold|sunny)", t):
+        city = ""
+        m = re.search(r"\b(?:in|at|for|of|near)\s+([a-z][a-z .'-]{1,40}?)(?=\s+(?:today|now|tonight|tomorrow|right now|please)\b|$)", t)
+        if m and m.group(1) not in ("the", "my area", "here", "this place"):
+            city = m.group(1).strip()
+        return weather(city)
 
     # ---- timers
     m = re.match(r"^(?:set|start|create)\s+(?:a\s+|an\s+)?(?:timer|countdown)(?:\s+for)?\s+(.+)$", t) or re.match(r"^timer\s+(?:for\s+)?(.+)$", t)
@@ -261,9 +278,17 @@ def _one(t, ctx):
         return _read_notes()
 
     # ---- volume / brightness / media
-    if re.match(r"^(?:mute|unmute)(?: (?:the )?(?:volume|sound|audio))?$|^(?:volume|sound) (?:mute|unmute)$|^turn (?:off|on) (?:the )?(?:sound|volume)$", t):
+    if re.match(r"^(?:toggle mute|mute/unmute)$", t):
         ok, msg = SC.toggle_mute()
-        return Result(msg, ok=ok, icon="volume-x", card={"type": "level", "label": "Muted", "value": 0, "icon": "volume-x"} if ok else None)
+        muted = SC.get_mute()
+        return Result(msg, ok=ok, icon="volume-x" if muted else "volume-2", card={"type": "level", "label": "Muted" if muted else "Volume", "value": 0 if muted else (SC.get_volume() or 50), "icon": "volume-x" if muted else "volume-2"} if ok else None)
+    if re.match(r"^(?:mute|silence)(?: (?:the )?(?:volume|sound|audio|pc|computer|laptop))?$|^(?:volume|sound) mute$|^turn off (?:the )?(?:sound|volume)$", t):
+        ok, msg = SC.set_mute(True)
+        return Result("Muted." if ok else msg, ok=ok, icon="volume-x", card={"type": "level", "label": "Muted", "value": 0, "icon": "volume-x"} if ok else None)
+    if re.match(r"^unmute(?: (?:the )?(?:volume|sound|audio))?$|^(?:volume|sound) unmute$|^turn on (?:the )?(?:sound|volume)$", t):
+        ok, msg = SC.set_mute(False)
+        v = SC.get_volume()
+        return Result("Unmuted." if ok else msg, ok=ok, icon="volume-2", card={"type": "level", "label": "Volume", "value": v if v is not None else 50, "icon": "volume-2"} if ok else None)
     m = re.match(r"^(?:set )?(?:the )?(volume|brightness)(?: to| at)?\s+(\d{1,3})\s*(?:%|percent)?$", t) or re.match(r"^(?:set|change|turn)\s+(?:the\s+)?(volume|brightness)\s+(?:to|at)\s+(\d{1,3})", t)
     if m:
         what, v = m.group(1), int(m.group(2))
@@ -291,10 +316,61 @@ def _one(t, ctx):
         return Result(msg, ok=ok, icon="skip-back", card={"type": "info", "title": "Previous track", "icon": "skip-back"} if ok else None)
 
     # ---- system
-    if re.match(r"^(?:take|capture|grab)\s+(?:a\s+)?screen\s?shot|^screenshot$", t):
-        ok, msg = SC.screenshot()
-        return Result("Screenshot saved to your Pictures folder." if ok else msg, ok=ok, icon="camera",
-                      card={"type": "info", "title": "Screenshot saved", "subtitle": "Pictures / Screenshots", "icon": "camera"} if ok else None)
+    m = re.match(r"^(?:take|capture|grab|get|make)?\s*(?:a |an |the )?(?:screen\s?shot|screen capture|snapshot)(?: of| for| on)?\s*(.*)$", t)
+    if m and (t.startswith(("take", "capture", "grab", "get", "make", "screenshot", "screen shot", "screen capture", "snapshot")) or m.group(1)):
+        what = m.group(1).strip().strip(".")
+        if re.search(r"\b(?:region|area|selection|part|snip)\b", what):
+            try:
+                os.startfile("ms-screenclip:") if IS_WIN else None
+            except Exception:
+                pass
+            return Result("Drag to select the area you want to capture.", icon="crop", card={"type": "info", "title": "Select an area", "subtitle": "Snipping overlay is open", "icon": "crop"})
+        dn = re.search(r"\b(?:display|screen|monitor)\s*(\w+)\b", what)
+        if dn and (_ordinal_display(dn.group(1)) or _ordinal_display(what)):
+            ok, msg, path = SC.screenshot("display", _ordinal_display(dn.group(1)) or _ordinal_display(what))
+        elif re.search(r"\b(?:second|2nd|other|external|next)\b", what) and re.search(r"\b(?:display|screen|monitor)\b", what):
+            ok, msg, path = SC.screenshot("display", 2)
+        elif what and not re.search(r"^(?:everything|all|my screen|the screen|screen|full screen|all screens|all displays)$", what):
+            w, err = _target_window(what.replace("window", "").strip())
+            if err:
+                return err
+            ok, msg, path = SC.screenshot("window", hwnd=w.hwnd)
+        else:
+            ok, msg, path = SC.screenshot("all")
+        if not ok:
+            return Result.error(msg, icon="camera")
+        return Result("Screenshot saved. It's in Pictures, Screenshots.", icon="camera",
+                      card={"type": "shot", "path": path, "title": "Screenshot saved", "subtitle": os.path.basename(path)})
+    if re.match(r"^(?:take |make |start )?(?:a |an )?(?:snip|snipping tool|screen ?clip)$", t):
+        os.startfile("ms-screenclip:") if IS_WIN else None
+        return Result("Drag to select the area you want to capture.", icon="crop")
+    if re.match(r"^(?:what(?:'s| is) on my clipboard|read (?:my )?clipboard|what did i copy|show (?:my )?clipboard)$", t):
+        txt = SC.get_clipboard_text()
+        if txt is None:
+            return Result.error("I can't read the clipboard on this system.", icon="clipboard")
+        return Result(("Your clipboard says: " + txt[:300]) if txt else "Your clipboard is empty.", icon="clipboard", kind="info" if not txt else "action")
+    if re.search(r"\b(?:my ip(?: address)?|am i (?:online|connected)|internet (?:status|connection)|check (?:my )?(?:internet|connection)|wi-?fi status)\b", t):
+        up, ms, ip = SC.network_status()
+        msg = (f"You're online. Latency about {ms} milliseconds. Your local IP is {ip}." if up else f"You're offline. Local IP: {ip or 'none'}.")
+        return Result(msg, icon="wifi" if up else "wifi-off", ok=up, card={"type": "info", "title": "Online" if up else "Offline", "subtitle": f"{ip}  ·  {ms} ms" if up else ip, "icon": "wifi" if up else "wifi-off"})
+    m = re.match(r"^open (?:my |the )?(downloads|documents|pictures|desktop|music|videos|home)(?: folder)?$", t)
+    if m:
+        p = Path.home() / ("" if m.group(1) == "home" else m.group(1).title())
+        try:
+            os.startfile(str(p)) if IS_WIN else None
+            return Result(f"Opening your {m.group(1)} folder.", icon="folder", card={"type": "info", "title": f"{m.group(1).title()} folder", "subtitle": str(p), "icon": "folder"})
+        except Exception as e:
+            return Result.error(f"I couldn't open that folder: {e}", icon="folder")
+    m = re.match(r"^(?:open|show|launch|bring up) (?:the )?(start menu|search|quick settings|notifications|notification center|action center|clipboard history|emoji(?: picker| panel)?|run(?: dialog)?|widgets|task view|snap layouts|game bar|project(?:ion)?(?: menu)?|display modes?)$", t)
+    if m:
+        key = {"notification center": "notifications", "action center": "notifications", "emoji picker": "emoji", "emoji panel": "emoji",
+               "run dialog": "run", "projection menu": "project", "projection": "project", "project menu": "project", "display mode": "project",
+               "display modes": "project"}.get(m.group(1), m.group(1))
+        if not IS_WIN or not WC.win_hotkey(key):
+            return Result.error(WC.UNSUPPORTED)
+        return Result(f"Opened {m.group(1)}." + (" Choose Duplicate, Extend or Second screen only." if key == "project" else ""), icon="layers")
+    if re.match(r"^(?:turn off|switch off|sleep) (?:the )?(?:screen|display|monitors?)$", t):
+        return Result("Turning the display off. Move the mouse to wake it.", icon="moon") if (IS_WIN and WC.screen_off()) else Result.error(WC.UNSUPPORTED)
     if re.match(r"^lock(?: (?:the |my )?(?:screen|pc|computer|laptop))?$", t):
         ok, msg = SC.lock()
         return Result(msg, ok=ok, icon="lock")
@@ -337,6 +413,52 @@ def _one(t, ctx):
         ok, msg = SC.hotkey(*keys[t])
         return Result(f"Done: {t}.", ok=ok, icon="command")
 
+    # ---- device information
+    if re.search(r"\b(?:tell me about|show|what(?:'s| is| are)|check|give me|read)\b.*\b(?:my )?(?:pc|device|computer|laptop|system|machine)\b.*\b(?:specs?|specifications|configuration|config|info|information|details|hardware)\b", t) \
+            or re.search(r"\b(?:my )?(?:pc|device|computer|laptop|system) (?:specs?|specifications|configuration|config|info|information|details|hardware)\b", t) \
+            or re.match(r"^(?:tell me about|describe|about|show me) (?:my |this )?(?:pc|device|computer|laptop|system|machine)$", t) \
+            or re.match(r"^(?:what(?:'s| is) my|which) (?:cpu|processor|gpu|graphics card|ram|memory|operating system|os)\b", t) or t in ("device info", "system specs", "my specs", "pc specs"):
+        from Backend import DeviceInfo
+        info = DeviceInfo.collect()
+        S = info["sections"]
+        rows = [("Device", S["System"][0][1]), ("OS", S["System"][2][1]), ("CPU", S["Processor"][0][1]),
+                ("Memory", S["Memory"][0][1]), ("Graphics", S["Graphics"][0][0]), ("Displays", f"{len(S['Displays'])} connected")]
+        return Result(DeviceInfo.summary(info), icon="cpu", card={"type": "device", "rows": rows}, extra={"goto": "device"})
+    if re.match(r"^(?:open|show|go to) (?:the )?device(?: info(?:rmation)?)?(?: page)?$", t):
+        return Result("Opening the device page.", icon="cpu", extra={"goto": "device"})
+
+    # ---- AI mode / status
+    m = re.match(r"^(?:switch to|use|go|turn on|enable|set ai to)\s+(?:the\s+)?(local|offline|cloud|online|auto|automatic)(?: ai| mode| model)?$", t) or \
+        re.match(r"^(?:switch to|use|go|turn on|enable)\s+(?:the\s+)?(local|offline|cloud|online) (?:ai|llm|model|mode)$", t)
+    if m:
+        mode = {"local": "local", "offline": "local", "cloud": "cloud", "online": "cloud", "auto": "auto", "automatic": "auto"}[m.group(1)]
+        Config.save({"AIMode": mode})
+        txt = {"local": "Local AI mode is on. Everything stays on this computer, using Ollama.",
+               "cloud": "Cloud AI mode is on.", "auto": "Automatic AI mode: cloud first, with local Ollama as a backup."}[mode]
+        return Result(txt, icon="cpu", card={"type": "info", "title": "AI mode: " + mode.title(), "subtitle": txt, "icon": "cpu"})
+    if re.search(r"\b(?:ai status|which ai|what ai|ai health|is the ai working|are you online)\b", t):
+        from Backend import Health, LLM
+        bits = []
+        for n in ("groq", "cohere", "ollama", "openai"):
+            if not LLM.PROVIDERS[n].configured():
+                continue
+            h = Health.get(n)
+            st = "cooling down" if Health.cooling(n) else ("working" if h["consecutive"] == 0 else "failing")
+            bits.append(f"{LLM.NAMES[n]} {st} ({h['ok']} ok, {h['fail']} failed)")
+        return Result("AI status: " + ("; ".join(bits) or "no AI provider is connected yet") + ".", icon="cpu", kind="info")
+
+    # ---- microphone & browsers
+    if re.match(r"^(?:turn off|switch off|disable|mute|stop) (?:the |my )?(?:mic|microphone|listening)$|^stop listening$", t):
+        ctx.set_mic(False)
+        return Result("Microphone is off. Press Ctrl+Alt+J, click the mic switch, or type 'turn on the microphone' to bring me back.", icon="mic-off", speak=True)
+    if re.match(r"^(?:turn on|switch on|enable|unmute) (?:the |my )?(?:mic|microphone)$|^start listening$", t):
+        ctx.set_mic(True)
+        return Result("Microphone is on. I'm listening for my name.", icon="mic")
+    if re.match(r"^(?:which|what|list) (?:browsers|web browsers)(?: do i have| are installed| are available)?$|^list (?:my )?browsers$", t):
+        from Backend import Browsers
+        names = [b["name"] + (" (default)" if b.get("default") else "") for b in Browsers.list_browsers()]
+        return Result("Browsers: " + (", ".join(names) or "none found") + ".", icon="globe", kind="info")
+
     # ---- windows & displays
     if re.match(r"^(?:list|show|what)(?: me)?(?: all)?(?: the| my)? (?:open )?(?:windows|apps|applications)(?: are open| do i have open)?$|^what(?:'s| is) open$|^what(?:'s| is) running$|^what apps are open$", t):
         return _windows_list()
@@ -356,7 +478,7 @@ def _one(t, ctx):
     if m:
         name = m.group(1)
         which = " ".join(x for x in m.groups()[1:] if x)
-        w, err = _target_window(re.sub(r"\b(window|the)\b", "", name).strip())
+        w, err = _target_window(re.sub(r"\b(window|the)\b", "", name).strip(), launch=True)
         if err:
             return err
         mons = WC.list_monitors()
@@ -378,7 +500,7 @@ def _one(t, ctx):
 
     m = re.match(r"^(?:snap|put|dock|tile|arrange)\s+(.+?)\s+(?:to |on |at )?(?:the )?(top[- ]left|top[- ]right|bottom[- ]left|bottom[- ]right|left|right|top|bottom|center|centre|full(?: screen)?)(?: half| side| corner)?$", t)
     if m:
-        w, err = _target_window(m.group(1))
+        w, err = _target_window(m.group(1), launch=True)
         if err:
             return err
         where = m.group(2).replace(" ", "-").replace("centre", "center").replace("full-screen", "full")

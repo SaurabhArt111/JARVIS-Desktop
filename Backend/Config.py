@@ -34,19 +34,31 @@ DEFAULTS = {
     "WakeEngine": "auto",          # auto | porcupine | speech | off
     "Hotkey": "ctrl+alt+j",
     "LLMProvider": "groq",         # groq | ollama | openai
-    "ModelName": "llama-3.3-70b-versatile",
+    "ModelName": "",                # empty = pick the best model your key can use
     "OllamaURL": "http://localhost:11434",
     "OllamaModel": "llama3.1",
     "OpenAIBaseURL": "https://api.openai.com/v1",
     "OpenAIModel": "gpt-4o-mini",
     "InputLanguage": "en",
     "AssistantVoice": "en-GB-RyanNeural",
+    "SpeakReminders": "On",          # speak reminders and finished timers out loud
     "SpeakReplies": "Off",   # also speak replies to TYPED messages (voice requests are always spoken)
     "SoundNotifications": "On",
     "IslandEnabled": "On",
     "IslandIdlePill": "Off",
     "IslandDisplay": "cursor",     # cursor | primary | 1 | 2 | ...
-    "Theme": "Cyan HUD",
+    "ThemeMode": "System",          # System | Light | Dark
+    "Accent": "Blue",
+    "AIMode": "auto",               # auto | cloud | local
+    "ChatProvider": "auto",
+    "DecisionProvider": "auto",
+    "CohereModel": "",
+    "MicEnabled": "On",
+    "MicDevice": "",
+    "STTEngine": "google",          # google | whisper
+    "BrowserMode": "countdown",     # countdown | ask | direct
+    "PreferredBrowser": "",
+    "HotkeyType": "ctrl+alt+k",
     "FontSize": "Medium",
     "WeatherCity": "",
     "StartMinimized": "Off",

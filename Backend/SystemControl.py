@@ -79,11 +79,37 @@ def change_volume(delta):
     return True, "Volume turned up." if delta > 0 else "Volume turned down."
 
 
+def get_mute():
+    """True/False, or None if unknown."""
+    if not IS_WIN:
+        return None
+    try:
+        return bool(_endpoint().GetMute())
+    except Exception:
+        return None
+
+
+def set_mute(muted: bool):
+    if not IS_WIN:
+        return _need_win()
+    try:
+        _endpoint().SetMute(1 if muted else 0, None)
+        return True, "Muted." if muted else "Unmuted."
+    except Exception:
+        cur = get_mute()
+        if cur is None or cur != muted:      # without pycaw we can only toggle
+            _key(VK["mute"])
+        return True, "Muted." if muted else "Unmuted."
+
+
 def toggle_mute():
     if not IS_WIN:
         return _need_win()
-    _key(VK["mute"])
-    return True, "Mute toggled."
+    cur = get_mute()
+    if cur is None:
+        _key(VK["mute"])
+        return True, "Mute toggled."
+    return set_mute(not cur)
 
 
 # -------------------------------------------------------------- brightness
@@ -141,18 +167,62 @@ def media(action):
 
 
 # ----------------------------------------------------------------- screens
-def screenshot():
-    """Save a new screenshot of ALL displays (never overwrites an existing file)."""
+def screenshot(target="all", display=None, hwnd=None):
+    """Save a NEW screenshot (never overwrites). target: all | display | window.
+    Returns (ok, message, path)."""
     try:
         from PIL import ImageGrab
-        img = ImageGrab.grab(all_screens=True)
+    except Exception:
+        return False, "Screenshots need the Pillow package (pip install Pillow).", None
+    tag, bbox = "", None
+    try:
+        from Backend import WindowControl as WC
+        if target == "display" and display:
+            mons = WC.list_monitors()
+            if not mons or display > len(mons):
+                return False, f"You only have {len(mons)} display{'s' if len(mons) != 1 else ''}.", None
+            m = mons[display - 1]
+            bbox, tag = (m.x, m.y, m.x + m.w, m.y + m.h), f"_display{display}"
+        elif target == "window" and hwnd:
+            bbox, tag = WC.visible_rect(hwnd), "_window"
     except Exception as e:
-        return False, f"I couldn't capture the screen: {e}"
+        log.info("screenshot target failed: %s", e)
+    try:
+        img = ImageGrab.grab(bbox=bbox, all_screens=True) if bbox else ImageGrab.grab(all_screens=True)
+    except Exception as e:
+        return False, f"I couldn't capture the screen: {e}", None
     folder = Path.home() / "Pictures" / "Screenshots"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"jarvis_{datetime.datetime.now():%Y%m%d_%H%M%S}.png"
+    path = folder / f"jarvis_{datetime.datetime.now():%Y%m%d_%H%M%S}{tag}.png"
     img.save(path)
-    return True, f"Screenshot saved to {path}"
+    return True, f"Screenshot saved to {path}", str(path)
+
+
+def get_clipboard_text():
+    if IS_WIN:
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True, text=True,
+                               timeout=5, creationflags=0x08000000)
+            return r.stdout.strip()
+        except Exception:
+            return None
+    return None
+
+
+def network_status():
+    """(online, latency_ms, local_ip)"""
+    import socket, requests
+    ip = ""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("8.8.8.8", 80)); ip = s.getsockname()[0]; s.close()
+    except Exception:
+        pass
+    t0 = time.time()
+    try:
+        ok = requests.get("https://www.google.com/generate_204", timeout=4).status_code in (200, 204)
+        return ok, int((time.time() - t0) * 1000), ip
+    except Exception:
+        return False, 0, ip
 
 
 def lock():

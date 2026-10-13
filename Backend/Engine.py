@@ -3,6 +3,7 @@
 
 Pipeline:  safety guard -> local skills (instant, offline) -> AI decision model -> executors -> reply (+ speech)
 The UI (main window, Dynamic Island, tray) only talks to this object through Qt signals/slots.
+Mic state comes from exactly one source: Backend.Audio.AudioHub (see micStateChanged).
 """
 import re
 import threading
@@ -11,168 +12,223 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PyQt5.QtCore import QObject, pyqtSignal
 
-from Backend import Automation, Chatbot, Config, LLM, Safety, Skills, SpeechToText, TextToSpeech
+from Backend import Audio, Automation, Chatbot, Config, Health, LLM, Safety, Skills, TextToSpeech
 from Backend.Config import log
 from Backend.Result import Result
 from Backend.Scheduler import Scheduler, parse_when
+from Backend.Wake import extract_command
 
 IDLE, LISTENING, THINKING, SPEAKING, ERROR = "idle", "listening", "thinking", "speaking", "error"
 
 
 class Engine(QObject):
-    # state machine & audio
-    stateChanged = pyqtSignal(str)
+    stateChanged = pyqtSignal(str)              # assistant activity: idle | listening | thinking | speaking | error
+    micStateChanged = pyqtSignal(str, str)      # microphone: off | standby | listening | error  (+ detail)
     levelChanged = pyqtSignal(float)
-    # conversation
     userSaid = pyqtSignal(str, str)             # text, source (voice|text|wake)
     assistantSaid = pyqtSignal(object)          # Result
-    # ambient notifications / errors
     notify = pyqtSignal(str, str, str)          # level(info|success|warn|error), title, message
     event = pyqtSignal(dict)                    # timer_done / reminder
     wakeStatus = pyqtSignal(str)
     activity = pyqtSignal(str, str, bool)       # icon, text, ok
     thinkingText = pyqtSignal(str)
+    aiHealth = pyqtSignal(dict)                 # Health snapshot
+    gotoPage = pyqtSignal(str)
     hotkeyTriggered = pyqtSignal()
-    wakeTriggered = pyqtSignal(str)
 
     def __init__(self):
         super().__init__()
         self.state = IDLE
-        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="jarvis")
-        self._cancel = threading.Event()
-        self._busy = threading.Event()
+        self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="jarvis")
         self.scheduler = Scheduler(self._on_sched)
         self.speak_replies = Config.flag("SpeakReplies", False)
         self.muted = False
-        self._last_level = 0.0
+        self._active = 0
+        self._active_lock = threading.Lock()
+        self._last_note = {}
+        self.hub = Audio.AudioHub(on_state=self._on_mic_state, on_level=lambda v: self.levelChanged.emit(v),
+                                  on_command=self._on_heard, on_nospeech=self._on_nospeech,
+                                  on_error=lambda m: self._note("mic", "error", "Microphone", m, 20),
+                                  on_wake_status=lambda s: self.wakeStatus.emit(s))
+        LLM.listeners.append(self._on_llm_event)
+        Health.on_change(lambda name, snap: self.aiHealth.emit(Health.snapshot()))
+        TextToSpeech.warmup()
 
-    # --------------------------------------------------------------- state
+    # ------------------------------------------------------------ plumbing
+    def start_audio(self):
+        self.hub.start()
+
+    def _note(self, key, level, title, msg, every=60):
+        """Rate-limited notification (never spam the user with the same problem)."""
+        now = time.time()
+        if now - self._last_note.get(key, 0) >= every:
+            self._last_note[key] = now
+            self.notify.emit(level, title, msg)
+
     def _set(self, state):
         if state != self.state:
             self.state = state
             self.stateChanged.emit(state)
 
     def is_busy(self):
-        return self._busy.is_set() or self.state in (LISTENING, THINKING, SPEAKING)
+        return self.state in (THINKING, SPEAKING)
 
     def reload_config(self):
         self.speak_replies = Config.flag("SpeakReplies", False)
+        self.hub.reload()
+
+    def ai_ready(self):
+        return LLM.configured()
 
     def set_muted(self, muted: bool):
         self.muted = muted
         if muted:
             TextToSpeech.stop()
 
-    def ai_ready(self):
-        return LLM.configured()
+    def set_mic(self, on: bool):
+        self.hub.set_enabled(on)
 
     def _on_sched(self, ev):
         self.event.emit(ev)
-        if ev["type"] == "timer_done":
-            self.activity.emit("clock", f"{ev['label']} finished", True)
-        else:
-            self.activity.emit("bell", f"Reminder: {ev['text']}", True)
+        is_timer = ev["type"] == "timer_done"
+        self.activity.emit("clock" if is_timer else "bell", f"{ev['label']} finished" if is_timer else f"Reminder: {ev['text']}", True)
+        if Config.flag("SpeakReminders", True) and not self.muted:
+            text = (f"Your {ev['label'].lower()} is finished." if is_timer else f"Reminder: {ev['text']}.")
+            self._pool.submit(self._speak_event, text)
+
+    def _speak_event(self, text):
+        """Say a reminder / timer out loud. Waits for any answer that is already being spoken (never cuts it off)."""
+        try:
+            end = time.time() + 40
+            while TextToSpeech.is_speaking() and time.time() < end:
+                time.sleep(0.25)
+            with self._active_lock:
+                self._active += 1
+            self.hub.pause(True)                    # don't let the microphone hear Jarvis's own voice
+            try:
+                if self.state == IDLE:
+                    self._set(SPEAKING)
+                spoke = TextToSpeech.speak(text)
+                if not spoke:
+                    self._note("tts", "warn", "Voice output", "I couldn't speak that reminder. Check your speakers and internet, or test the voice in Settings > Voice.", 300)
+            finally:
+                if self.state == SPEAKING:
+                    self._set(IDLE)
+                with self._active_lock:
+                    self._active -= 1
+                threading.Timer(0.5, self._resume).start()
+        except Exception:
+            log.exception("speaking an event failed")
+
+    # ----------------------------------------------------------------- mic
+    def _on_mic_state(self, state, detail):
+        self.micStateChanged.emit(state, detail)
+        if state == Audio.LISTENING:
+            self._set(LISTENING)
+        elif self.state == LISTENING:
+            self._set(IDLE)
+
+    def _on_heard(self, text, source):
+        self.submit(text, source)
+
+    def _on_nospeech(self):
+        if self.state == LISTENING:
+            self._set(IDLE)
+        self.assistantSaid.emit(Result("I didn't catch that. Try again, or type your request.", ok=False, icon="mic-off", kind="info", speak=False))
+
+    def _on_llm_event(self, ev):
+        if ev["type"] == "fallback":
+            names = ", ".join(LLM.NAMES.get(f, f) for f in ev["failed"])
+            self._note("fb:" + ev["to"], "info", "Using backup AI", f"{names} didn't work ({ev['why'][:90]}). Answered by {LLM.NAMES[ev['to']]}.", 120)
 
     # ------------------------------------------------------ public actions
     def submit(self, text, source="text", echo=True):
         text = (text or "").strip()
         if not text:
             return
+        hit, rest = extract_command(text)
+        if hit and not rest:                       # the user only said/typed the name: start listening
+            self.activate()
+            return
         if echo:
             self.userSaid.emit(text, source)
-        self._pool.submit(self._handle, text, source)
+        self._pool.submit(self._safe_handle, text, source)
 
     def activate(self, command=""):
-        """Wake word / hotkey / mic button. With `command` it runs straight away."""
-        if TextToSpeech.is_speaking():
-            TextToSpeech.stop()
-        if self.state == LISTENING:        # second press stops listening
-            self._cancel.set()
-            return
+        """Mic button / hotkey / click on the orb. Toggles listening."""
         if command:
             self.submit(command, "wake")
-        else:
-            self._pool.submit(self._listen)
+            return
+        if TextToSpeech.is_speaking():
+            TextToSpeech.stop()
+        if self.hub.state == Audio.LISTENING:      # second press stops listening
+            self.hub.cancel()
+            return
+        self.hub.pause(False)
+        self.hub.arm_command()
 
     def stop_speaking(self):
         TextToSpeech.stop()
 
     def cancel(self):
-        self._cancel.set()
         TextToSpeech.stop()
-
-    # --------------------------------------------------------------- voice
-    def _level(self, v):
-        # throttle & smooth to keep the UI light
-        self._last_level = self._last_level * 0.5 + v * 0.5
-        self.levelChanged.emit(self._last_level)
-
-    def _listen(self):
-        if self._busy.is_set():
-            return
-        self._busy.set()
-        self._cancel.clear()
-        try:
-            self._set(LISTENING)
-            text = SpeechToText.listen_once(self._level, self._cancel)
-            self.levelChanged.emit(0.0)
-            if self._cancel.is_set():
-                self._set(IDLE)
-                return
-            if not text:
-                self._set(IDLE)
-                self.assistantSaid.emit(Result("I didn't catch that. Try again, or type your request.", ok=False,
-                                               icon="mic-off", kind="info", speak=False))
-                return
-        except SpeechToText.MicError as e:
-            self.levelChanged.emit(0.0)
-            self._set(ERROR)
-            self.notify.emit("error", "Microphone", str(e))
-            self.assistantSaid.emit(Result.error(str(e), icon="mic-off"))
-            self._set(IDLE)
-            return
-        except Exception as e:
-            log.exception("listen failed")
-            self.levelChanged.emit(0.0)
-            self.notify.emit("error", "Voice input failed", str(e))
-            self._set(IDLE)
-            return
-        finally:
-            self._busy.clear()
-        self.userSaid.emit(text, "voice")
-        self._handle(text, "voice")
+        self.hub.cancel()
 
     # ------------------------------------------------------------ pipeline
+    def _safe_handle(self, text, source):
+        try:
+            self._handle(text, source)
+        except Exception:
+            log.exception("worker crashed on %r", text)
+            self._set(IDLE)
+            self.assistantSaid.emit(Result.error("Something went wrong. The details are in Data/Logs/jarvis.log."))
+
     def _handle(self, text, source):
-        self._busy.set()
+        with self._active_lock:
+            self._active += 1
+        self.hub.pause(True)
         try:
             self._set(THINKING)
             self.thinkingText.emit(text)
+            LLM._tls.meta = {}
             t0 = time.time()
             try:
                 result = self._process(text)
             except LLM.LLMError as e:
-                result = Result.error(e.user_message, icon="wifi-off" if e.kind == "network" else "key" if e.kind in ("auth", "no_key") else "alert-triangle")
-                self.notify.emit("warn" if e.kind in ("rate", "network") else "error", "AI unavailable", e.user_message)
-            except Exception as e:  # never let a bug kill the loop
+                icon = {"network": "wifi-off", "auth": "key", "no_key": "key", "access": "lock"}.get(e.kind, "alert-triangle")
+                result = Result.error(e.user_message, icon=icon)
+                result.extra["ai_error"] = e.kind
+                self._note("ai-err", "warn" if e.kind in ("rate", "network") else "error", "AI unavailable", e.user_message, 30)
+            except Exception as e:
                 log.exception("command failed: %s", text)
                 result = Result.error("Something went wrong while doing that. The details are in the log file.")
-                self.notify.emit("error", "Command failed", str(e)[:140])
+                self._note("cmd", "error", "Command failed", str(e)[:140], 10)
+            meta = LLM.last()
+            if meta.get("provider"):
+                result.extra["provider"], result.extra["fallback"] = meta["provider"], meta.get("fallback", False)
             log.info("handled %r in %.2fs -> %s", text, time.time() - t0, result.text[:80])
             self.activity.emit(result.icon, result.text[:90], result.ok)
+            if result.extra.get("goto"):
+                self.gotoPage.emit(result.extra["goto"])
             self._deliver(result, source)
         finally:
-            self._busy.clear()
+            with self._active_lock:
+                self._active -= 1
+                last = self._active == 0
+            if last:
+                threading.Timer(0.5, lambda: self._resume()).start()
+
+    def _resume(self):
+        with self._active_lock:
+            if self._active == 0:
+                self.hub.pause(False)
 
     def _process(self, text) -> Result:
-        # 1. SAFETY - nothing that deletes ever goes further
         if Safety.is_delete_request(text):
             return Result(Safety.refusal(text), ok=False, icon="shield-off", kind="blocked")
-        # 2. local instant skills
         local = Skills.run_local(text, self)
         if local is not None:
             return local
-        # 3. AI decision layer
         from Backend.Model import FirstLayerDMM
         decisions = FirstLayerDMM(text)
         log.info("decision: %s", decisions)
@@ -184,8 +240,7 @@ class Engine(QObject):
         results, general, realtime = [], [], []
         for d in decisions:
             low = d.lower()
-            head, _, rest = d.partition(" ")
-            rest = rest.strip()
+            rest = d.partition(" ")[2].strip()
             try:
                 if low.startswith("general"):
                     general.append(rest)
@@ -194,8 +249,7 @@ class Engine(QObject):
                 elif low.startswith("exit"):
                     results.append(Result("Goodbye, Sir. I'll be here when you need me.", icon="moon", kind="chat"))
                 elif low.startswith("control"):
-                    r = Skills.run_local(rest, self)
-                    results.append(r or Result.error(f"I couldn't work out how to do '{rest}'."))
+                    results.append(Skills.run_local(rest, self) or Result.error(f"I couldn't work out how to do '{rest}'."))
                 elif low.startswith("open"):
                     results.append(Automation.open_app(rest))
                 elif low.startswith("close"):
@@ -211,20 +265,17 @@ class Engine(QObject):
                 elif low.startswith("content"):
                     results.append(Automation.write_content(rest))
                 elif low.startswith("system"):
-                    r = Skills.run_local(rest, self)
-                    results.append(r or Result.error(f"I can't do '{rest}' yet."))
+                    results.append(Skills.run_local(rest, self) or Result.error(f"I can't do '{rest}' yet."))
                 elif low.startswith("reminder"):
                     when, msg = parse_when(rest)
                     if when:
                         self.scheduler.add_reminder(when, msg or "your reminder")
-                        nice = when.strftime("%I:%M %p on %d %B").lstrip("0")
-                        results.append(Result(f"Reminder set for {nice}: {msg}.", icon="bell"))
+                        results.append(Result(f"Reminder set for {when.strftime('%I:%M %p on %d %B').lstrip('0')}: {msg}.", icon="bell"))
                     else:
                         results.append(Result.error("I couldn't understand the reminder time."))
                 elif low.startswith(("whatsapp to", "send message", "telegram to")):
                     kind = "telegram" if low.startswith("telegram") else "whatsapp"
-                    rest2 = re.sub(r"^(?:whatsapp to|send message(?: to)?|telegram to)\s*", "", d, flags=re.I)
-                    results.append(Automation.send_message(kind, rest2))
+                    results.append(Automation.send_message(kind, re.sub(r"^(?:whatsapp to|send message(?: to)?|telegram to)\s*", "", d, flags=re.I)))
             except LLM.LLMError:
                 raise
             except Exception as e:
@@ -232,38 +283,45 @@ class Engine(QObject):
                 results.append(Result.error(f"I couldn't complete '{d}': {str(e)[:100]}"))
         if general or realtime:
             q = " and ".join(general + realtime) or original
+            card = None
             if realtime:
-                self._set(THINKING)
                 from Backend.RealtimeSearchEngine import RealtimeSearchEngine
-                ans = RealtimeSearchEngine(q)
-                icon = "globe"
+                ans, icon = RealtimeSearchEngine(q), "globe"
+                src = getattr(RealtimeSearchEngine, "sources", [])
+                if src:
+                    card = {"type": "browse", "title": "Sources", "subtitle": "Tap a source to open it", "icon": "link", "url": "",
+                            "links": [{"title": t, "url": u} for t, u in src[:3]]}
             else:
-                ans = Chatbot.ChatBot(q)
-                icon = "message-circle"
-            results.append(Result(ans, icon=icon, kind="chat"))
+                ans, icon = Chatbot.ChatBot(q), "message-circle"
+            results.append(Result(ans, icon=icon, kind="chat", card=card))
         if not results:
             return Result(Chatbot.ChatBot(original), icon="message-circle", kind="chat")
         if len(results) == 1:
             return results[0]
         chat = [r for r in results if r.kind == "chat"]
         acts = [r for r in results if r.kind != "chat"]
-        text = " ".join([r.text for r in acts] + [r.text for r in chat])
         main = (chat or acts)[-1]
-        return Result(text, ok=all(r.ok for r in results), icon=main.icon, card=main.card or (acts[-1].card if acts else None),
-                      kind="chat" if chat else "action")
+        card = next((r.card for r in reversed(acts) if r.card and r.card.get("type") == "browse"), None) or main.card or (acts[-1].card if acts else None)
+        return Result(" ".join([r.text for r in acts] + [r.text for r in chat]), ok=all(r.ok for r in results), icon=main.icon,
+                      card=card, kind="chat" if chat else "action")
 
     # ------------------------------------------------------------ delivery
     def _deliver(self, result: Result, source: str):
         self.assistantSaid.emit(result)
-        # voice requests always get a spoken answer; typed ones only if "speak typed replies" is on
-        want_voice = result.speak and not self.muted and (source in ("voice", "wake") or self.speak_replies)
-        if want_voice and result.kind != "info":
+        want = result.speak and not self.muted and (source in ("voice", "wake") or self.speak_replies)
+        if want and result.kind != "info":
             self._set(SPEAKING)
-            TextToSpeech.speak(result.text)
+            try:
+                if not TextToSpeech.speak(result.text):
+                    self._note("tts", "warn", "Voice output", "I couldn't speak that reply. Check your speakers and internet, "
+                               "or test the voice in Settings > Voice.", 300)
+            except Exception:
+                log.exception("speech failed")
         self._set(IDLE)
 
     def shutdown(self):
         try:
+            self.hub.stop()
             self.scheduler.shutdown()
             TextToSpeech.stop()
             self._pool.shutdown(wait=False, cancel_futures=True)

@@ -1,61 +1,108 @@
 # -*- coding: utf-8 -*-
-"""Main HUD window: custom title bar, navigation rail, pages, status banner and toasts."""
-import math
-
-from PyQt5.QtCore import QPoint, QRectF, Qt, QTimer, pyqtSignal
+"""Main window: soft colour-wash backdrop, floating sidebar, title bar with ONE consistent microphone switch,
+live AI status, pages, banner and toasts."""
+from PyQt5.QtCore import QPoint, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradient
-from PyQt5.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QSizeGrip,
+from PyQt5.QtWidgets import (QAbstractButton, QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QSizeGrip,
                              QStackedWidget, QVBoxLayout, QWidget)
 
-from Backend import Config, LLM
+from Backend import Config, Health, LLM
 from . import icons, theme
 from .chat import ToastHost
 from .chatpage import ChatPage
 from .control import ControlPage
+from .device import DevicePage
 from .home import HomePage
 from .settings import SettingsPage
 from .skills import SkillsPage
 from .widgets import IconButton, NavButton, Pill
 
+PAGES = [("home", "Home", "home", "Home\nYour dashboard: system status, quick actions and activity."),
+         ("chat", "Chat", "message-circle", "Chat\nTalk or type to Jarvis and see the whole conversation."),
+         ("control", "Displays", "monitor", "Displays & windows\nSee every window on every display. Drag to move, click to control."),
+         ("device", "Device", "cpu", "Device\nYour computer's full configuration."),
+         ("skills", "Commands", "grid", "Commands\nEverything Jarvis can do - click to try it."),
+         ("settings", "Settings", "settings", "Settings\nAI, voice, microphone, island, browser and theme.")]
+
 
 class Backdrop(QWidget):
-    """Dark gradient + faint tactical grid + accent glow."""
+    """Calm gradient with two soft colour washes (accent + secondary)."""
 
     def paintEvent(self, _):
         p = QPainter(self)
         w, h = self.width(), self.height()
-        g = QLinearGradient(0, 0, w, h)
-        g.setColorAt(0, theme.col("bg")); g.setColorAt(1, theme.col("bg2"))
-        p.fillRect(self.rect(), g)
-        p.setPen(QPen(QColor(255, 255, 255, 8), 1))
-        for x in range(0, w, 44):
-            p.drawLine(x, 0, x, h)
-        for y in range(0, h, 44):
-            p.drawLine(0, y, w, y)
-        c = theme.col("accent")
-        for cx, cy, r in ((0, 0, 520), (w, h, 620)):
-            rg = QRadialGradient(cx, cy, r)
-            rg.setColorAt(0, QColor(c.red(), c.green(), c.blue(), 34)); rg.setColorAt(1, QColor(c.red(), c.green(), c.blue(), 0))
-            p.fillRect(self.rect(), rg)
+        p.fillRect(self.rect(), theme.col("bg"))
+        a1, a2 = theme.col("accent"), QColor(theme.ACCENTS.get(theme._accent, theme.ACCENTS["Blue"])[2])
+        for cx, cy, r, c, al in ((0.05 * w, -0.05 * h, 0.62 * w, a1, 46 if theme.dark else 40), (w, h, 0.7 * w, a2, 34 if theme.dark else 30)):
+            g = QRadialGradient(cx, cy, r)
+            g.setColorAt(0, QColor(c.red(), c.green(), c.blue(), al)); g.setColorAt(1, QColor(c.red(), c.green(), c.blue(), 0))
+            p.fillRect(self.rect(), g)
+
+
+class Rail(QFrame):
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(theme.col("panel", 235)); p.setPen(QPen(theme.col("border"), 1))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 22, 22)
+
+
+class TalkButton(QAbstractButton):
+    """Round push-to-talk button. Shows the REAL mic state (off / on / listening / problem)."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(56, 56)
+        self.setCursor(Qt.PointingHandCursor)
+        self.state = "standby"
+        self._t = 0.0
+        self._timer = QTimer(self); self._timer.timeout.connect(self._tick); self._timer.start(40)
+        self.set_state("standby")
+
+    def set_state(self, s):
+        self.state = s
+        self.setToolTip({"off": "Microphone is off\nClick to turn it on and talk.", "standby": "Talk to Jarvis\nClick, or press the hotkey, then speak.",
+                         "listening": "Listening…\nClick to stop.", "error": "Microphone problem\nClick to try again."}.get(s, "Talk"))
+        self.update()
+
+    def _tick(self):
+        if self.state == "listening" and self.isVisible():
+            self._t += 0.08; self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(5, 5, -5, -5)
+        if self.state == "listening":
+            import math
+            k = (math.sin(self._t * 3) + 1) / 2
+            c = theme.col("accent", int(70 * (1 - k)))
+            p.setBrush(c); p.setPen(Qt.NoPen); p.drawEllipse(r.adjusted(-4 * k, -4 * k, 4 * k, 4 * k))
+        if self.state in ("off", "error"):
+            p.setBrush(theme.col("err", 40) if self.state == "error" else theme.col("hover")); p.setPen(QPen(theme.col("err" if self.state == "error" else "border"), 1.5))
+            p.drawEllipse(r)
+            p.drawPixmap(int(r.center().x() - 12), int(r.center().y() - 12), icons.pixmap("mic-off", theme.C["err"] if self.state == "error" else theme.C["muted"], 24))
+        else:
+            g = QLinearGradient(r.topLeft(), r.bottomRight()); g.setColorAt(0, theme.col("accent")); g.setColorAt(1, theme.col("accent2"))
+            p.setBrush(g); p.setPen(Qt.NoPen); p.drawEllipse(r)
+            p.drawPixmap(int(r.center().x() - 12), int(r.center().y() - 12), icons.pixmap("mic", "#FFFFFF", 24, 2.2))
 
 
 class TitleBar(QWidget):
     def __init__(self, win):
         super().__init__(win)
         self.win = win
-        self.setFixedHeight(48)
-        lay = QHBoxLayout(self); lay.setContentsMargins(16, 0, 8, 0); lay.setSpacing(6)
+        self.setFixedHeight(54)
+        lay = QHBoxLayout(self); lay.setContentsMargins(20, 0, 10, 0); lay.setSpacing(8)
         self.logo = QLabel(); lay.addWidget(self.logo)
-        self.name = QLabel(); self.name.setFont(theme.font(13, True, spacing=5)); lay.addWidget(self.name)
-        lay.addSpacing(18)
-        self.ai = Pill("AI", "muted"); self.wake = Pill("Wake", "muted")
-        lay.addWidget(self.ai); lay.addWidget(self.wake)
+        self.name = QLabel(); self.name.setFont(theme.font(13, True)); lay.addWidget(self.name)
+        lay.addSpacing(14)
+        self.ai = Pill("AI", "muted"); self.mic = Pill("Mic", "muted")
+        lay.addWidget(self.ai); lay.addWidget(self.mic)
         lay.addStretch(1)
-        self.mute = IconButton("volume-2", "Mute / unmute Jarvis's voice", 18, box=36); self.mute.setCheckable(True)
-        self.island = IconButton("maximize", "Toggle Dynamic Island", 18, box=36); self.island.setCheckable(True)
-        self.mn = IconButton("minus", "Minimize", 18, box=36)
-        self.mx = IconButton("square", "Maximize", 16, box=36)
-        self.cl = IconButton("x", "Hide to tray", 18, box=36, danger=True)
+        self.mute = IconButton("volume-2", "Jarvis's voice\nTurn spoken answers on or off. (Does not affect the microphone.)", 18, box=38); self.mute.setCheckable(True)
+        self.island = IconButton("maximize", "Dynamic Island\nShow or hide the pill at the top of your screen.", 18, box=38); self.island.setCheckable(True)
+        self.mn = IconButton("minus", "Minimize", 17, box=38)
+        self.mx = IconButton("square", "Maximize", 15, box=38)
+        self.cl = IconButton("x", "Hide to tray\nJarvis keeps listening in the background. Quit from the tray icon.", 17, box=38, danger=True)
         for b in (self.mute, self.island, self.mn, self.mx, self.cl):
             lay.addWidget(b)
         self.mn.clicked.connect(win.showMinimized)
@@ -66,7 +113,7 @@ class TitleBar(QWidget):
 
     def refresh(self):
         self.logo.setPixmap(icons.pixmap("cpu", theme.C["accent"], 24))
-        self.name.setText(Config.assistant_name().upper())
+        self.name.setText(Config.assistant_name())
         self.name.setStyleSheet(f"color:{theme.C['text']};")
         for b in (self.mute, self.island, self.mn, self.mx, self.cl):
             b.refresh()
@@ -88,15 +135,8 @@ class TitleBar(QWidget):
     def mouseReleaseEvent(self, e):
         self._drag = None
 
-    def paintEvent(self, _):
-        p = QPainter(self)
-        g = QLinearGradient(0, 0, self.width(), 0)
-        g.setColorAt(0, theme.col("accent", 120)); g.setColorAt(0.5, theme.col("border")); g.setColorAt(1, theme.col("border", 0))
-        p.fillRect(0, self.height() - 1, self.width(), 1, g)
-
 
 class MainWindow(QMainWindow):
-    quitRequested = pyqtSignal()
     commandRequested = pyqtSignal(str)
     quietCommand = pyqtSignal(str)
     micRequested = pyqtSignal()
@@ -108,69 +148,91 @@ class MainWindow(QMainWindow):
         self.engine = engine
         self.setWindowTitle("Jarvis HUD")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
-        self.resize(1360, 840); self.setMinimumSize(1020, 680)
-
+        self.resize(1380, 860); self.setMinimumSize(1060, 700)
         central = Backdrop(); self.setCentralWidget(central)
         outer = QVBoxLayout(central); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
         self.title = TitleBar(self); outer.addWidget(self.title)
-        body = QHBoxLayout(); body.setContentsMargins(0, 0, 0, 0); body.setSpacing(0); outer.addLayout(body, 1)
+        body = QHBoxLayout(); body.setContentsMargins(14, 0, 0, 14); body.setSpacing(0); outer.addLayout(body, 1)
 
-        rail = QFrame(); rail.setFixedWidth(72); rail.setStyleSheet(f"QFrame{{background:{theme.C['bg']};}}")
-        rl = QVBoxLayout(rail); rl.setContentsMargins(4, 12, 4, 12); rl.setSpacing(2)
+        self.rail = Rail(); self.rail.setFixedWidth(84)
+        rl = QVBoxLayout(self.rail); rl.setContentsMargins(8, 14, 8, 14); rl.setSpacing(4)
         self.nav = []
-        for i, (ic, tip) in enumerate((("home", "Home"), ("message-square", "Chat"), ("monitor", "Displays & windows"),
-                                       ("grid", "Commands"), ("settings", "Settings"))):
-            b = NavButton(ic, tip); b.clicked.connect(lambda _=False, k=i: self.go(k)); rl.addWidget(b); self.nav.append(b)
+        for i, (key, label, ic, tip) in enumerate(PAGES):
+            b = NavButton(ic, label, tip); b.clicked.connect(lambda _=False, k=i: self.go(k)); rl.addWidget(b, 0, Qt.AlignHCenter); self.nav.append(b)
         rl.addStretch(1)
-        self.mic = IconButton("mic", "Talk to Jarvis", 24, color=theme.C["accent"], box=48)
-        self.mic.clicked.connect(self.micRequested.emit)
-        rl.addWidget(self.mic, 0, Qt.AlignHCenter)
-        body.addWidget(rail)
+        self.talk = TalkButton(); self.talk.clicked.connect(self.micRequested.emit)
+        rl.addWidget(self.talk, 0, Qt.AlignHCenter)
+        body.addWidget(self.rail)
 
         col = QVBoxLayout(); col.setContentsMargins(0, 0, 0, 0); col.setSpacing(0); body.addLayout(col, 1)
-        self.banner = QFrame(); self.banner.setFixedHeight(40)
-        bl = QHBoxLayout(self.banner); bl.setContentsMargins(22, 0, 14, 0)
+        self.banner = QFrame(); self.banner.setFixedHeight(46)
+        bl = QHBoxLayout(self.banner); bl.setContentsMargins(26, 0, 18, 0)
         self.banner_ic = QLabel(); self.banner_txt = QLabel(); self.banner_txt.setFont(theme.font(10, True))
-        self.banner_btn = QPushButton("Open settings"); self.banner_btn.setProperty("kind", "ghost"); self.banner_btn.setCursor(Qt.PointingHandCursor)
-        self.banner_btn.clicked.connect(lambda: self.go(4))
+        self.banner_btn = QPushButton("Set up AI"); self.banner_btn.setProperty("kind", "primary"); self.banner_btn.setCursor(Qt.PointingHandCursor)
+        self.banner_btn.setToolTip("Set up AI\nAdd a free Groq or Cohere key, or install a local model.")
+        self.banner_btn.clicked.connect(lambda: (self.go(5), self.settings._goto("ai")))
         bl.addWidget(self.banner_ic); bl.addWidget(self.banner_txt, 1); bl.addWidget(self.banner_btn)
         col.addWidget(self.banner)
         self.stack = QStackedWidget(); col.addWidget(self.stack, 1)
 
-        self.home = HomePage(engine); self.chat = ChatPage(engine); self.control = ControlPage(engine)
-        self.skills = SkillsPage(); self.settings = SettingsPage(engine)
-        for pg in (self.home, self.chat, self.control, self.skills, self.settings):
-            self.stack.addWidget(pg)
-
         self.grip = QSizeGrip(self); self.grip.setFixedSize(16, 16)
         self.toasts = ToastHost(self)
+        self.settings = SettingsPage(engine)
+        self._make_pages()
+        self.stack.addWidget(self.settings)         # index 5
+        self.settings.saved.connect(self._settings_saved)
+        self.settings.themePreview.connect(self._theme_preview)
+        self.settings.goDevice.connect(lambda: self.go(3))
+        self.settings.toast.connect(self.toasts.show_toast)
 
-        # wiring
+        self.title.mute.toggled.connect(self._mute)
+        self.title.island.toggled.connect(self._island)
+        self.title.mic.clicked.connect(lambda: engine.set_mic(not engine.hub.enabled))
+        self.title.mic.setToolTip("Microphone\nClick to turn the microphone on or off. This is the master switch.")
+        self.title.ai.clicked.connect(lambda: (self.go(5), self.settings._goto("ai")))
+
+        e = engine
+        e.stateChanged.connect(self._state)
+        e.micStateChanged.connect(self._mic)
+        e.levelChanged.connect(lambda v: (self.home.orb.set_level(v), self.chat.on_level(v)))
+        e.userSaid.connect(self._user)
+        e.assistantSaid.connect(self._result)
+        e.notify.connect(self.toasts.show_toast)
+        e.activity.connect(self.home.add_activity)
+        e.gotoPage.connect(lambda k: self.go([p[0] for p in PAGES].index(k)) if k in [p[0] for p in PAGES] else None)
+        e.aiHealth.connect(lambda snap: self.refresh_status())
+
+        self.title.island.setChecked(Config.flag("IslandEnabled", True))
+        self._mic(engine.hub.state, "")
+        self.go(0)
+        self.refresh_status()
+        self._t = QTimer(self); self._t.timeout.connect(self.refresh_status); self._t.start(5000)
+
+    # --------------------------------------------------------------- pages
+    def _make_pages(self):
+        """(Re)create every page except Settings (so a theme change restyles them cleanly)."""
+        cur = self.stack.currentIndex() if self.stack.count() else 0
+        for w in [self.stack.widget(i) for i in range(self.stack.count()) if self.stack.widget(i) is not getattr(self, "settings", None)]:
+            self.stack.removeWidget(w); w.deleteLater()
+        e = self.engine
+        self.home, self.chat, self.control = HomePage(e), ChatPage(e), ControlPage(e)
+        self.device, self.skills = DevicePage(e), SkillsPage()
+        for pg in (self.home, self.chat, self.control, self.device, self.skills):
+            self.stack.addWidget(pg)
+        if getattr(self, "settings", None) is not None:
+            self.stack.addWidget(self.settings)
         self.home.micClicked.connect(self.micRequested.emit)
         self.chat.micClicked.connect(self.micRequested.emit)
         self.home.commandRequested.connect(self.quietCommand.emit)
         self.chat.sendRequested.connect(self.commandRequested.emit)
         self.skills.commandRequested.connect(lambda t: (self.go(1), self.commandRequested.emit(t)))
         self.control.toast.connect(self.toasts.show_toast)
-        self.title.mute.toggled.connect(self._mute)
-        self.title.island.toggled.connect(self._island)
-        self.settings.saved.connect(self._settings_saved)
+        self.device.toast.connect(self.toasts.show_toast)
+        self.device.goSettings.connect(lambda: (self.go(5), self.settings._goto("ai")))
+        self.home.set_state(self.engine.state)
+        self.chat.on_mic(self.engine.hub.state)
+        self.stack.setCurrentIndex(cur)
 
-        e = engine
-        e.stateChanged.connect(self._state)
-        e.levelChanged.connect(lambda v: (self.home.orb.set_level(v), self.chat.on_level(v)))
-        e.userSaid.connect(self._user)
-        e.assistantSaid.connect(self._result)
-        e.notify.connect(self.toasts.show_toast)
-        e.activity.connect(self.home.add_activity)
-        e.wakeStatus.connect(self._wake_status)
-
-        self.title.island.setChecked(Config.flag("IslandEnabled", True))
-        self.go(0)
-        self.refresh_status()
-        self._t = QTimer(self); self._t.timeout.connect(self.refresh_status); self._t.start(5000)
-
-    # ------------------------------------------------------------ nav
     def go(self, i):
         self.stack.setCurrentIndex(i)
         for k, b in enumerate(self.nav):
@@ -184,30 +246,43 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------- status
     def refresh_status(self):
-        ok = LLM.configured()
-        self.title.ai.set("AI online" if ok else "AI offline", "ok" if ok else "warn")
-        self.banner.setVisible(not ok)
-        if not ok:
+        snap = Health.snapshot()
+        names = [n for n in LLM.order("chat") if LLM.PROVIDERS[n].configured()]
+        working = [n for n in names if not Health.cooling(n) and snap.get(n, {}).get("consecutive", 0) == 0]
+        if not names:
+            self.title.ai.set("AI not set up", "warn"); tip = "No AI is connected yet.\nClick to add a free key or set up local AI."
+        elif working:
+            self.title.ai.set("AI · " + LLM.NAMES[working[0]].split(" ")[0], "ok")
+            tip = "AI is working.\n" + ", ".join(LLM.NAMES[n] for n in working) + " ready. Click for details."
+        else:
+            self.title.ai.set("AI problem", "err")
+            bad = names[0]; tip = f"{LLM.NAMES[bad]}: {snap.get(bad, {}).get('last_error', 'not responding')[:120]}\nClick to fix."
+        self.title.ai.setToolTip(tip)
+        self.banner.setVisible(not names)
+        if not names:
             c = theme.C["warn"]
-            self.banner.setStyleSheet(f"QFrame{{background:rgba(255,185,56,26); border-bottom:1px solid {c};}} QLabel{{background:transparent;}}")
+            self.banner.setStyleSheet(f"QFrame{{background:{QColor(c).name()}22; border-bottom:1px solid {c};}} QLabel{{background:transparent;}}")
             self.banner_ic.setPixmap(icons.pixmap("alert-triangle", c, 18))
-            self.banner_txt.setText("AI brain not connected - local commands (apps, windows, volume, timers…) still work. Add a free Groq key to chat.")
+            self.banner_txt.setText("AI isn't connected. Apps, windows, volume, timers and screenshots still work - add a free key to chat.")
 
-    def _wake_status(self, s):
-        m = {"listening": ("Wake word on", "ok"), "off": ("Wake word off", "muted"), "offline": ("Wake: offline", "warn"),
-             "error": ("Wake: mic issue", "err"), "fallback": ("Wake: fallback", "warn")}
-        t, k = m.get(s, (s, "muted"))
-        self.title.wake.set(t, k)
+    def _mic(self, state, detail):
+        text, key = {"off": ("Mic off", "muted"), "standby": ("Mic on", "ok"), "listening": ("Listening…", "accent"), "error": ("Mic problem", "err")}.get(state, ("Mic", "muted"))
+        self.title.mic.set(text, key)
+        tip = {"off": "Microphone is off\nNothing is being heard. Click to turn it on.", "standby": f"Microphone is on\nWaiting for “{Config.wake_words()[0].title()}”. {detail.replace('Using ', 'Using: ')}",
+               "listening": "Listening for your command…", "error": f"Microphone problem\n{detail}\nClick to switch it off and on again."}.get(state, "")
+        self.title.mic.setToolTip(tip)
+        self.talk.set_state(state)
+        self.chat.on_mic(state)
 
     def _state(self, s):
         self.home.set_state(s); self.chat.on_state(s)
-        self.mic.set_name("mic-off" if s == "listening" else "mic")
 
     def _user(self, text, source):
         self.chat.on_user(text, source); self.home.set_live(f"“{text}”")
 
     def _result(self, r):
-        self.chat.on_result(r)
+        island_on = Config.flag("IslandEnabled", True)
+        self.chat.on_result(r, auto=not island_on)        # the island owns the browser countdown when it is enabled
         self.home.set_live(r.text)
 
     def _mute(self, muted):
@@ -224,14 +299,21 @@ class MainWindow(QMainWindow):
         self.refresh_status()
         self.settingsApplied.emit()
 
+    def _theme_preview(self, mode, accent, size):
+        theme.apply(mode, accent, size)
+        self.apply_theme()
+
     def apply_theme(self):
         QApplication.instance().setStyleSheet(theme.stylesheet())
-        self.title.refresh(); self.home.refresh_theme()
+        QApplication.instance().setFont(theme.font())
+        self.title.refresh()
+        self._make_pages()
+        self.settings.refresh_theme()
         for b in self.nav:
             b.update()
-        self.mic.refresh(); self.update()
+        self.talk.update(); self.rail.update(); self.update()
         for w in self.findChildren(QWidget):
             w.update()
 
     def closeEvent(self, e):
-        e.ignore(); self.hide()    # close button hides to tray; Quit lives in the tray menu
+        e.ignore(); self.hide()    # close hides to the tray; Quit lives in the tray menu

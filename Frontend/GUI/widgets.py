@@ -1,36 +1,34 @@
 # -*- coding: utf-8 -*-
-"""Custom-painted HUD widgets: panels, the reactor orb, gauges, sparklines, waveform, nav buttons."""
+"""Soft, rounded widgets: cards, the Aura orb, ring gauges, sparklines, waveform, switch, nav and icon buttons."""
 import math
 import random
-import time
 
-from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import (QBrush, QColor, QConicalGradient, QFont, QLinearGradient, QPainter, QPainterPath, QPen,
-                         QPolygonF, QRadialGradient)
+from PyQt5.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, pyqtProperty, pyqtSignal
+from PyQt5.QtGui import (QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient)
 from PyQt5.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from . import icons, theme
 from .theme import col
 
 
-# =============================================================== panels
-class HudPanel(QFrame):
-    """Game-style panel: chamfered corners, accent corner brackets, titled header."""
+# ================================================================ cards
+class Card(QFrame):
+    """Rounded surface with a soft shadow and an optional title row."""
 
-    def __init__(self, title="", icon_name=None, parent=None, chamfer=14):
+    def __init__(self, title="", icon_name=None, parent=None, chamfer=0, radius=18):
         super().__init__(parent)
-        self._cut = chamfer
-        self.setAttribute(Qt.WA_StyledBackground, False)
+        self._r = radius
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 14)
+        root.setContentsMargins(20, 16, 20, 18)
         root.setSpacing(10)
         self.header = QHBoxLayout()
-        self.header.setSpacing(8)
+        self.header.setSpacing(9)
         self._icon = QLabel()
-        self._title = QLabel(title.upper())
-        self._title.setProperty("role", "caps")
+        self._title = QLabel(title)
+        self._title.setFont(theme.font(11, True))
+        self._icon_name = icon_name
         if icon_name:
-            self._icon.setPixmap(icons.pixmap(icon_name, theme.C["accent"], 16))
+            self._icon.setPixmap(icons.pixmap(icon_name, theme.C["accent"], 17))
             self.header.addWidget(self._icon)
         self.header.addWidget(self._title)
         self.header.addStretch()
@@ -40,24 +38,27 @@ class HudPanel(QFrame):
         self.body.setSpacing(8)
         root.addLayout(self.body, 1)
 
+    def set_title(self, t):
+        self._title.setText(t)
+
+    def refresh(self):
+        if self._icon_name:
+            self._icon.setPixmap(icons.pixmap(self._icon_name, theme.C["accent"], 17))
+
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        w, h, c = self.width() - 1, self.height() - 1, self._cut
-        path = QPainterPath()
-        path.moveTo(c, 0); path.lineTo(w, 0); path.lineTo(w, h - c); path.lineTo(w - c, h)
-        path.lineTo(0, h); path.lineTo(0, c); path.closeSubpath()
-        g = QLinearGradient(0, 0, 0, h)
-        g.setColorAt(0, col("panel2", 235)); g.setColorAt(1, col("panel", 235))
-        p.fillPath(path, QBrush(g))
-        p.setPen(QPen(col("border"), 1))
-        p.drawPath(path)
-        a = col("accent"); p.setPen(QPen(a, 2))
-        L = 18
-        p.drawLine(c, 0, c + L, 0); p.drawLine(0, c, 0, c + L)                      # top-left bracket
-        p.drawLine(w - L, h, w - c, h); p.drawLine(w, h - c - L, w, h - c)          # bottom-right bracket
-        p.drawLine(0, c, c, 0)
-        p.drawLine(w - c, h, w, h - c)
+        r = QRectF(self.rect()).adjusted(5, 4, -5, -6)
+        sh = col("shadow")
+        for i in range(7, 0, -1):               # soft shadow
+            a = int((16 if theme.dark else 9) * (1 - i / 8) ** 2) + 1
+            p.setPen(Qt.NoPen); p.setBrush(QColor(sh.red(), sh.green(), sh.blue(), a))
+            p.drawRoundedRect(r.adjusted(-i, -i + 2, i, i + 2), self._r + i, self._r + i)
+        p.setBrush(col("panel")); p.setPen(QPen(col("border"), 1))
+        p.drawRoundedRect(r, self._r, self._r)
+
+
+HudPanel = Card       # backwards-compatible name
 
 
 class Divider(QFrame):
@@ -66,10 +67,7 @@ class Divider(QFrame):
         self.setFixedHeight(1)
 
     def paintEvent(self, _):
-        p = QPainter(self)
-        g = QLinearGradient(0, 0, self.width(), 0)
-        g.setColorAt(0, col("accent", 160)); g.setColorAt(1, col("accent", 0))
-        p.fillRect(self.rect(), g)
+        QPainter(self).fillRect(self.rect(), col("border"))
 
 
 # ================================================================ buttons
@@ -86,8 +84,9 @@ class IconButton(QToolButton):
         self.refresh()
 
     def set_name(self, name):
-        self._name = name
-        self.refresh()
+        if name != self._name:
+            self._name = name
+            self.refresh()
 
     def refresh(self):
         c = self._color or theme.C["muted"]
@@ -106,22 +105,22 @@ class IconButton(QToolButton):
         if self._hover or self.isChecked():
             p = QPainter(self)
             p.setRenderHint(QPainter.Antialiasing)
-            c = col("err" if self._danger else "accent", 38)
+            c = col("err", 40) if self._danger else (col("accent", 38) if self.isChecked() else col("hover"))
             p.setBrush(c); p.setPen(Qt.NoPen)
-            p.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 8, 8)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 10, 10)
         super().paintEvent(e)
 
 
 class NavButton(QAbstractButton):
-    """Left-rail navigation button with glowing active bar."""
+    """Sidebar item: icon with a small label, soft highlighted pill when active."""
 
-    def __init__(self, name, tip, parent=None):
+    def __init__(self, name, label, tip, parent=None):
         super().__init__(parent)
-        self._name = name
+        self._name, self._label = name, label
         self.setCheckable(True)
         self.setToolTip(tip)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(64, 56)
+        self.setFixedSize(68, 62)
         self._hover = False
 
     def enterEvent(self, e):
@@ -134,33 +133,70 @@ class NavButton(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         on = self.isChecked()
-        if on or self._hover:
-            g = QLinearGradient(0, 0, self.width(), 0)
-            g.setColorAt(0, col("accent", 70 if on else 28)); g.setColorAt(1, col("accent", 0))
-            p.fillRect(self.rect(), g)
+        r = QRectF(self.rect()).adjusted(6, 3, -6, -3)
         if on:
-            p.fillRect(0, 10, 3, self.height() - 20, col("accent"))
+            p.setBrush(col("accent", 36)); p.setPen(Qt.NoPen); p.drawRoundedRect(r, 14, 14)
+        elif self._hover:
+            p.setBrush(col("hover")); p.setPen(Qt.NoPen); p.drawRoundedRect(r, 14, 14)
         c = theme.C["accent"] if on else (theme.C["text"] if self._hover else theme.C["muted"])
-        pm = icons.pixmap(self._name, c, 24)
-        p.drawPixmap((self.width() - 24) // 2, (self.height() - 24) // 2, pm)
+        p.drawPixmap((self.width() - 22) // 2, 10, icons.pixmap(self._name, c, 22, 2.0 if not on else 2.2))
+        p.setPen(QColor(c)); p.setFont(theme.font(8.5, on))
+        p.drawText(QRectF(0, 36, self.width(), 18), Qt.AlignCenter, self._label)
 
 
-# ============================================================ reactor orb
-_STATE_COLOR = {"idle": "accent", "listening": "ok", "thinking": "warn", "speaking": "accent2", "error": "err"}
-_STATE_LABEL = {"idle": "STANDBY", "listening": "LISTENING", "thinking": "PROCESSING", "speaking": "SPEAKING", "error": "FAULT"}
+class Switch(QAbstractButton):
+    """Animated on/off switch."""
+
+    def __init__(self, checked=False, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setFixedSize(44, 26)
+        self.setCursor(Qt.PointingHandCursor)
+        self._pos = 1.0 if checked else 0.0
+        self._anim = QPropertyAnimation(self, b"pos", self)
+        self._anim.setDuration(160)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.toggled.connect(self._go)
+
+    def _go(self, on):
+        self._anim.stop(); self._anim.setStartValue(self._pos); self._anim.setEndValue(1.0 if on else 0.0); self._anim.start()
+
+    def _get(self):
+        return self._pos
+
+    def _set(self, v):
+        self._pos = v; self.update()
+
+    pos = pyqtProperty(float, _get, _set)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        track = theme.mix(col("border"), col("accent"), self._pos)
+        p.setBrush(track); p.setPen(Qt.NoPen)
+        p.drawRoundedRect(QRectF(0, 1, 44, 24), 12, 12)
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QPointF(13 + 18 * self._pos, 13), 10, 10)
+
+
+# ============================================================ the Aura orb
+_STATE_LABEL = {"idle": "Ready", "listening": "Listening", "thinking": "Thinking", "speaking": "Speaking", "error": "Needs attention"}
+_STATE_KEY = {"idle": "accent", "listening": "accent", "thinking": "accent2", "speaking": "accent", "error": "err"}
 
 
 class Orb(QWidget):
+    """A soft, breathing gradient orb (our take on a voice-assistant presence) - not a HUD."""
     clicked = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.state, self.level = "idle", 0.0
-        self._cur = QColor(theme.C["accent"])
         self._t = 0.0
-        self._a1 = self._a2 = 0.0
-        self._bars = [0.0] * 72
-        self.setMinimumSize(260, 260)
+        self._spin = 0.0
+        self._amp = 0.0
+        self._c1, self._c2 = QColor(theme.C["accent"]), QColor(theme.C["accent2"])
+        self.setMinimumSize(240, 240)
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self._timer = QTimer(self); self._timer.timeout.connect(self._tick); self._timer.start(33)
@@ -176,99 +212,71 @@ class Orb(QWidget):
             self.clicked.emit()
 
     def _tick(self):
+        if not self.isVisible():
+            return
         self._t += 0.033
-        speed = {"idle": 0.4, "listening": 1.0, "thinking": 3.2, "speaking": 1.4, "error": 0.2}[self.state]
-        self._a1 = (self._a1 + speed * 1.6) % 360
-        self._a2 = (self._a2 - speed * 2.4) % 360
-        tgt = QColor(theme.C[_STATE_COLOR[self.state]])
-        self._cur = theme.mix(self._cur, tgt, 0.12)
-        self.level *= 0.94
-        for i in range(len(self._bars)):
-            if self.state == "listening":
-                target = self.level * (0.5 + 0.5 * math.sin(self._t * 6 + i * 0.7)) + random.random() * self.level * 0.4
-            elif self.state == "speaking":
-                target = 0.25 + 0.25 * math.sin(self._t * 7 + i * 0.5) * math.sin(self._t * 3 + i * 0.2)
-            elif self.state == "thinking":
-                target = 0.12 + 0.1 * math.sin(self._t * 5 - i * 0.35)
-            else:
-                target = 0.03 + 0.02 * math.sin(self._t * 1.3 + i * 0.3)
-            self._bars[i] += (max(0.0, target) - self._bars[i]) * 0.35
+        self._spin += {"idle": 0.35, "listening": 0.9, "thinking": 2.6, "speaking": 1.2, "error": 0.2}[self.state] * 0.033
+        tgt_amp = {"idle": 0.0, "listening": self.level, "thinking": 0.35, "speaking": 0.5 + 0.3 * math.sin(self._t * 9), "error": 0.0}[self.state]
+        self._amp += (tgt_amp - self._amp) * 0.2
+        k = _STATE_KEY[self.state]
+        t1, t2 = QColor(theme.C[k]), QColor(theme.C["accent2"] if k != "err" else theme.C["warn"])
+        self._c1, self._c2 = theme.mix(self._c1, t1, 0.1), theme.mix(self._c2, t2, 0.1)
+        self.level *= 0.93
         self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
-        s = min(w, h)
         cx, cy = w / 2, h / 2
-        R = s * 0.46
-        c = QColor(self._cur)
-        breathe = 1 + 0.025 * math.sin(self._t * 2)
-        # soft glow
-        g = QRadialGradient(cx, cy, R * 1.25)
-        g.setColorAt(0.0, QColor(c.red(), c.green(), c.blue(), 90)); g.setColorAt(0.55, QColor(c.red(), c.green(), c.blue(), 26))
-        g.setColorAt(1.0, QColor(c.red(), c.green(), c.blue(), 0))
-        p.setPen(Qt.NoPen); p.setBrush(g); p.drawEllipse(QPointF(cx, cy), R * 1.25, R * 1.25)
-
-        # tick ring
-        p.save(); p.translate(cx, cy); p.rotate(self._a1 * 0.25)
-        for i in range(90):
-            ang = i * 4
-            long = i % 6 == 0
-            pen = QPen(QColor(c.red(), c.green(), c.blue(), 190 if long else 85), 1.6 if long else 1)
-            p.setPen(pen)
-            p.save(); p.rotate(ang)
-            p.drawLine(QPointF(0, -R), QPointF(0, -R + (11 if long else 5)))
-            p.restore()
+        base = min(w, h) * 0.30
+        breathe = 1 + 0.03 * math.sin(self._t * 1.6)
+        R = base * breathe * (1 + 0.16 * self._amp)
+        c1, c2 = self._c1, self._c2
+        c3 = QColor.fromHsv((c1.hue() + 70) % 360 if c1.hue() >= 0 else 200, 150, 255)
+        # ambient glow
+        gr = min(R * 2.3, min(w, h) / 2 - 2)           # never wider than the widget, so no clipped edge
+        g = QRadialGradient(cx, cy, gr)
+        g.setColorAt(0, QColor(c1.red(), c1.green(), c1.blue(), 70 if theme.dark else 55)); g.setColorAt(0.65, QColor(c1.red(), c1.green(), c1.blue(), 18)); g.setColorAt(1, QColor(c1.red(), c1.green(), c1.blue(), 0))
+        p.setPen(Qt.NoPen); p.setBrush(g); p.drawEllipse(QPointF(cx, cy), gr, gr)
+        # ripples while listening / speaking
+        if self.state in ("listening", "speaking"):
+            for i in range(3):
+                ph = (self._t * 0.7 + i / 3) % 1.0
+                a = int(70 * (1 - ph) * (0.4 + self._amp))
+                p.setPen(QPen(QColor(c1.red(), c1.green(), c1.blue(), a), 2)); p.setBrush(Qt.NoBrush)
+                rr = min(R * (1.05 + 0.75 * ph), min(w, h) / 2 - 2); p.drawEllipse(QPointF(cx, cy), rr, rr)
+        # body: clipped gradient blobs
+        path = QPainterPath(); path.addEllipse(QPointF(cx, cy), R, R)
+        p.save(); p.setClipPath(path)
+        lg = QLinearGradient(cx - R, cy - R, cx + R, cy + R)
+        lg.setColorAt(0, c1); lg.setColorAt(1, c2)
+        p.fillPath(path, lg)
+        for i, (col_, ph, rad) in enumerate(((c3, 0.0, 0.95), (c2.lighter(125), 2.1, 0.85), (QColor("#FFFFFF"), 4.2, 0.6))):
+            a = self._spin * (1 + i * 0.4) + ph
+            bx, by = cx + math.cos(a) * R * 0.5, cy + math.sin(a * 1.15) * R * 0.5
+            rg = QRadialGradient(bx, by, R * rad)
+            rg.setColorAt(0, QColor(col_.red(), col_.green(), col_.blue(), 150 if i < 2 else 70)); rg.setColorAt(1, QColor(col_.red(), col_.green(), col_.blue(), 0))
+            p.fillPath(path, rg)
+        hl = QRadialGradient(cx - R * 0.35, cy - R * 0.45, R * 0.9)
+        hl.setColorAt(0, QColor(255, 255, 255, 120)); hl.setColorAt(1, QColor(255, 255, 255, 0))
+        p.fillPath(path, hl)
         p.restore()
-
-        # dashed ring (rotating)
-        p.save(); p.translate(cx, cy); p.rotate(self._a1)
-        pen = QPen(QColor(c.red(), c.green(), c.blue(), 150), 2); pen.setDashPattern([6, 8]); p.setPen(pen); p.setBrush(Qt.NoBrush)
-        p.drawEllipse(QPointF(0, 0), R * 0.86, R * 0.86); p.restore()
-
-        # three arc segments (counter-rotating)
-        p.save(); p.translate(cx, cy); p.rotate(self._a2)
-        pen = QPen(c, 4, Qt.SolidLine, Qt.RoundCap); p.setPen(pen)
-        r = R * 0.74
-        for k in range(3):
-            p.drawArc(QRectF(-r, -r, 2 * r, 2 * r), int((k * 120 + 8) * 16), int(78 * 16))
-        p.restore()
-
-        # radial bars (audio)
-        p.save(); p.translate(cx, cy)
-        n = len(self._bars)
-        r0 = R * 0.52
-        for i, b in enumerate(self._bars):
-            p.save(); p.rotate(i * 360 / n)
-            p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), 230), 2.2, Qt.SolidLine, Qt.RoundCap))
-            p.drawLine(QPointF(0, -r0), QPointF(0, -r0 - 3 - b * R * 0.38))
-            p.restore()
-        p.restore()
-
-        # core
-        core = R * 0.42 * breathe * (1 + (self.level * 0.18 if self.state == "listening" else 0))
-        g = QRadialGradient(cx, cy - core * 0.2, core)
-        g.setColorAt(0, QColor(255, 255, 255, 235)); g.setColorAt(0.35, QColor(c.red(), c.green(), c.blue(), 240))
-        g.setColorAt(1, QColor(c.red() // 4, c.green() // 4, c.blue() // 4 + 20, 255))
-        p.setBrush(g); p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), 220), 2))
-        p.drawEllipse(QPointF(cx, cy), core, core)
-        ic = {"idle": "mic", "listening": "mic", "thinking": "cpu", "speaking": "volume-2", "error": "alert-triangle"}[self.state]
-        sz = int(core * 0.9)
-        p.drawPixmap(int(cx - sz / 2), int(cy - sz / 2), icons.pixmap(ic, "#031018", sz, 2.2))
+        p.setPen(QPen(QColor(255, 255, 255, 70), 1.5)); p.setBrush(Qt.NoBrush); p.drawEllipse(QPointF(cx, cy), R, R)
+        ic = {"idle": "mic", "listening": "mic", "thinking": "cpu", "speaking": "volume-2", "error": "alert-circle"}[self.state]
+        sz = int(R * 0.52)
+        p.setOpacity(0.92); p.drawPixmap(int(cx - sz / 2), int(cy - sz / 2), icons.pixmap(ic, "#FFFFFF", sz, 2.0))
 
 
 # ============================================================ data widgets
 class Gauge(QWidget):
-    """Arc gauge (270 degrees) with label and value."""
+    """Thin ring gauge with value, label and optional sub-label."""
 
     def __init__(self, label, color="accent", unit="%", parent=None):
         super().__init__(parent)
         self.label, self.colorkey, self.unit = label, color, unit
-        self.value, self._shown = 0.0, 0.0
-        self.sub = ""
-        self.na = False
-        self.setMinimumSize(110, 110)
+        self.value, self._shown, self.sub, self.na = 0.0, 0.0, "", False
+        self.setMinimumSize(104, 112)
         self._t = QTimer(self); self._t.timeout.connect(self._anim); self._t.start(40)
 
     def set_value(self, v, sub=""):
@@ -278,32 +286,28 @@ class Gauge(QWidget):
 
     def _anim(self):
         d = self.value - self._shown
-        if abs(d) > 0.1:
+        if abs(d) > 0.1 and self.isVisible():
             self._shown += d * 0.2
             self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        s = min(self.width(), self.height()) - 12
-        r = QRectF((self.width() - s) / 2, (self.height() - s) / 2, s, s)
-        base = col(self.colorkey)
-        hot = self._shown > 85
-        arc = col("err") if hot else base
-        p.setPen(QPen(col("border"), 7, Qt.SolidLine, Qt.RoundCap))
-        p.drawArc(r.adjusted(5, 5, -5, -5), 225 * 16, -270 * 16)
-        if not self.na:
-            pen = QPen(arc, 7, Qt.SolidLine, Qt.RoundCap)
-            p.setPen(pen)
-            p.drawArc(r.adjusted(5, 5, -5, -5), 225 * 16, int(-270 * 16 * self._shown / 100))
-        p.setPen(col("text"))
-        p.setFont(theme.font(15 if self.height() > 90 else 11, True))
-        p.drawText(r.adjusted(0, -14, 0, 0), Qt.AlignCenter, "N/A" if self.na else f"{self._shown:.0f}{self.unit}")
+        s = min(self.width(), self.height() - 22) - 8
+        r = QRectF((self.width() - s) / 2, 4, s, s)
+        p.setPen(QPen(col("border"), 7, Qt.SolidLine, Qt.RoundCap)); p.setBrush(Qt.NoBrush)
+        p.drawArc(r, 90 * 16, -360 * 16)
+        if not self.na and self._shown > 0.3:
+            c = col("err") if self._shown > 90 else (col("warn") if self._shown > 75 else col(self.colorkey))
+            p.setPen(QPen(c, 7, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(r, 90 * 16, int(-360 * 16 * self._shown / 100))
+        p.setPen(col("text")); p.setFont(theme.font(13, True))
+        p.drawText(r.adjusted(0, -5 if self.sub else 0, 0, 0), Qt.AlignCenter, "N/A" if self.na else f"{self._shown:.0f}{self.unit}")
         if self.sub:
-            p.setPen(col("muted")); p.setFont(theme.font(8))
-            p.drawText(QRectF(r.x(), r.center().y() + 2, r.width(), 14), Qt.AlignCenter, self.sub)
-        p.setPen(col("muted")); p.setFont(theme.font(8.5, True, spacing=1.5))
-        p.drawText(QRectF(r.x(), r.bottom() - 14, r.width(), 14), Qt.AlignCenter, self.label)
+            p.setPen(col("muted")); p.setFont(theme.font(7.5))
+            p.drawText(QRectF(r.x(), r.center().y() + 7, r.width(), 14), Qt.AlignCenter, self.sub)
+        p.setPen(col("muted")); p.setFont(theme.font(9, True))
+        p.drawText(QRectF(0, self.height() - 20, self.width(), 18), Qt.AlignCenter, self.label)
 
 
 class Sparkline(QWidget):
@@ -311,39 +315,38 @@ class Sparkline(QWidget):
         super().__init__(parent)
         self.colorkey, self.data, self.maxlen = color, [0.0] * maxlen, maxlen
         self.peak = 1.0
-        self.setMinimumHeight(54)
+        self.setMinimumHeight(48)
 
     def push(self, v):
         self.data.append(float(v)); self.data = self.data[-self.maxlen:]
         self.peak = max(max(self.data), 1.0)
-        self.update()
+        if self.isVisible():
+            self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height() - 4
         c = col(self.colorkey)
-        p.setPen(QPen(col("border", 120), 1, Qt.DotLine))
-        for i in (1, 2, 3):
-            p.drawLine(0, int(h * i / 4), w, int(h * i / 4))
         pts = [QPointF(i * w / (len(self.data) - 1), h - (v / self.peak) * (h - 6) + 2) for i, v in enumerate(self.data)]
         path = QPainterPath(pts[0])
-        for pt in pts[1:]:
-            path.lineTo(pt)
+        for a, b in zip(pts, pts[1:]):                 # smooth curve
+            mid = (a.x() + b.x()) / 2
+            path.cubicTo(mid, a.y(), mid, b.y(), b.x(), b.y())
         fill = QPainterPath(path); fill.lineTo(w, h + 2); fill.lineTo(0, h + 2); fill.closeSubpath()
         g = QLinearGradient(0, 0, 0, h)
-        g.setColorAt(0, QColor(c.red(), c.green(), c.blue(), 90)); g.setColorAt(1, QColor(c.red(), c.green(), c.blue(), 0))
+        g.setColorAt(0, QColor(c.red(), c.green(), c.blue(), 70)); g.setColorAt(1, QColor(c.red(), c.green(), c.blue(), 0))
         p.fillPath(fill, g)
         p.setPen(QPen(c, 2)); p.setBrush(Qt.NoBrush); p.drawPath(path)
 
 
 class Waveform(QWidget):
-    """Equaliser bars. `active` animates; `level` (0-1) drives amplitude when listening."""
+    """Rounded equaliser bars driven by `level` (0-1) or a gentle idle animation (`mode='idle'`)."""
 
-    def __init__(self, bars=14, color="accent", parent=None, bar_w=3, gap=3):
+    def __init__(self, bars=14, color="accent", parent=None, bar_w=3, gap=3, pal=None):
         super().__init__(parent)
-        self.n, self.colorkey, self.bw, self.gap = bars, color, bar_w, gap
-        self.level, self.active, self.mode = 0.0, False, "level"   # level | idle
+        self.n, self.colorkey, self.bw, self.gap, self.pal = bars, color, bar_w, gap, pal
+        self.level, self.mode = 0.0, "level"
         self._v = [0.1] * bars
         self._t = 0.0
         self.setFixedWidth(bars * (bar_w + gap))
@@ -365,13 +368,12 @@ class Waveform(QWidget):
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        c = col(self.colorkey)
+        c = col(self.colorkey, pal=self.pal)
         h = self.height()
+        p.setBrush(c); p.setPen(Qt.NoPen)
         for i, v in enumerate(self._v):
             bh = max(3, min(h, v * h))
-            x = i * (self.bw + self.gap)
-            p.setBrush(c); p.setPen(Qt.NoPen)
-            p.drawRoundedRect(QRectF(x, (h - bh) / 2, self.bw, bh), self.bw / 2, self.bw / 2)
+            p.drawRoundedRect(QRectF(i * (self.bw + self.gap), (h - bh) / 2, self.bw, bh), self.bw / 2, self.bw / 2)
 
 
 class StatusDot(QWidget):
@@ -386,26 +388,35 @@ class StatusDot(QWidget):
     def paintEvent(self, _):
         p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
         c = col(self.key)
-        p.setBrush(QColor(c.red(), c.green(), c.blue(), 60)); p.setPen(Qt.NoPen); p.drawEllipse(0, 0, 10, 10)
+        p.setBrush(QColor(c.red(), c.green(), c.blue(), 55)); p.setPen(Qt.NoPen); p.drawEllipse(0, 0, 10, 10)
         p.setBrush(c); p.drawEllipse(2, 2, 6, 6)
 
 
 class Pill(QFrame):
-    """Small status pill: dot + text."""
+    """Status chip: dot + text. Clickable when a tooltip/handler is attached."""
+    clicked = pyqtSignal()
 
     def __init__(self, text="", key="muted", parent=None):
         super().__init__(parent)
-        lay = QHBoxLayout(self); lay.setContentsMargins(10, 4, 12, 4); lay.setSpacing(7)
+        lay = QHBoxLayout(self); lay.setContentsMargins(11, 5, 13, 5); lay.setSpacing(7)
         self.dot = StatusDot(); self.label = QLabel(text)
-        self.label.setFont(theme.font(9, True, spacing=1))
+        self.label.setFont(theme.font(9.5, True))
         lay.addWidget(self.dot); lay.addWidget(self.label)
+        self._key = key
+        self.setCursor(Qt.PointingHandCursor)
         self.set(text, key)
 
     def set(self, text, key):
-        self.label.setText(text.upper()); self.dot.set_key(key); self._key = key; self.update()
+        self.label.setText(text); self.dot.set_key(key); self._key = key
+        self.label.setStyleSheet(f"color:{theme.C['text']}; background:transparent;")
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
 
     def paintEvent(self, _):
         p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
         c = col(self._key)
-        p.setBrush(QColor(c.red(), c.green(), c.blue(), 22)); p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), 110), 1))
+        p.setBrush(QColor(c.red(), c.green(), c.blue(), 28)); p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), 90), 1))
         p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), self.height() / 2, self.height() / 2)
