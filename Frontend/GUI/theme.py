@@ -68,7 +68,16 @@ def apply(mode="System", accent="Blue", font_size="Medium"):
 
 
 def island_pal() -> dict:
-    """The Dynamic Island is always black (like on iPhone), whatever the app theme."""
+    """Palette of the Dynamic Island. Default: always black, like on iPhone. "Theme" look: follows Light / Dark."""
+    try:
+        from Backend import Config
+        follow = Config.get("IslandTheme", "Black").strip().lower() in ("theme", "match", "match app", "auto")
+    except Exception:
+        follow = False
+    if follow and not dark:
+        p = make_palette(False, _accent)
+        p.update(panel="#FFFFFF", panel2="#EEF1F7", bg="#FBFCFE", text="#14161B", muted="#5F6778", border="#D9DDE6")
+        return p
     p = make_palette(True, _accent)
     p.update(panel="#111111", panel2="#1B1B1D", bg="#000000", text="#F5F5F7", muted="#9A9AA2", border="#2A2A2E")
     return p

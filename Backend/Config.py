@@ -47,7 +47,8 @@ DEFAULTS = {
     "SoundNotifications": "On",
     "IslandEnabled": "On",
     "IslandMini": "On",             # the small always-visible pill (click = type, double-click = open the app)
-    "OrbStyle": "Reactor",          # Reactor | Particles | Aura  (the Home centre visual)
+    "OrbStyle": "Glass",            # Glass | Reactor | Particles | Aura  (the Home centre visual)
+    "IslandTheme": "Black",         # Black (always dark, like iPhone) | Match app (follows Light / Dark)
     "IslandDisplay": "cursor",     # cursor | primary | 1 | 2 | ...
     "ThemeMode": "System",          # System | Light | Dark
     "Accent": "Blue",

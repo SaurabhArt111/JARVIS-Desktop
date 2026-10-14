@@ -2,15 +2,16 @@
 """Rich result cards shared by chat and the Dynamic Island. Every card takes a palette so it looks right on the
 light/dark app surface AND on the island's black pill."""
 import math
+import threading
 import time
 import uuid
 from urllib.parse import urlparse
 
-from PyQt5.QtCore import QRectF, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QPainter, QPen
-from PyQt5.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget)
+from PyQt5.QtCore import (QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, pyqtProperty, pyqtSignal)
+from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradient
+from PyQt5.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QVBoxLayout, QWidget)
 
-from Backend import Browsers, Config
+from Backend import Browsers, Config, SystemControl
 from . import appicons, icons, theme
 
 _opened = set()          # browse tokens already opened (prevents double-opening from chat + island)
@@ -96,6 +97,294 @@ class _DisplayMap(QWidget):
             p.setPen(QColor(self.pal["text"])); p.setFont(theme.font(9, True))
             p.drawText(r, Qt.AlignCenter, f"{it['index']}{' ★' if it.get('primary') else ''}")
             x += w + 8
+
+
+
+# ===================================================================== slider + level card
+class LevelSlider(QWidget):
+    """A proper slider: press anywhere on the track to jump, drag to adjust (mouse, pen or touch), mouse wheel and arrow
+    keys fine-tune. `valueChanged` fires only for changes made by the user, so programmatic updates never loop back."""
+    valueChanged = pyqtSignal(int)
+    pressed = pyqtSignal()
+    released = pyqtSignal()
+
+    def __init__(self, value=50, pal=None, colorkey="accent", parent=None):
+        super().__init__(parent)
+        self.pal, self.colorkey = _P(pal), colorkey
+        self._value = int(max(0, min(100, value)))
+        self._shown = float(self._value)
+        self._grow = 0.0                          # 0 idle .. 1 hovered / pressed (knob + track swell)
+        self._drag = False
+        self._muted = False
+        self.setFixedHeight(30)
+        self.setMinimumWidth(120)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self._va = QPropertyAnimation(self, b"shown", self); self._va.setDuration(220); self._va.setEasingCurve(QEasingCurve.OutCubic)
+        self._ga = QPropertyAnimation(self, b"grow", self); self._ga.setDuration(140); self._ga.setEasingCurve(QEasingCurve.OutCubic)
+
+    # animated properties
+    def _get_shown(self):
+        return self._shown
+
+    def _set_shown(self, v):
+        self._shown = v; self.update()
+
+    shown = pyqtProperty(float, _get_shown, _set_shown)
+
+    def _get_grow(self):
+        return self._grow
+
+    def _set_grow(self, v):
+        self._grow = v; self.update()
+
+    grow = pyqtProperty(float, _get_grow, _set_grow)
+
+    # public
+    def value(self):
+        return self._value
+
+    def dragging(self):
+        return self._drag
+
+    def set_muted(self, m):
+        self._muted = bool(m); self.update()
+
+    def set_value(self, v, animate=True):
+        """Programmatic change (e.g. the hardware volume keys). Ignored while the user is dragging."""
+        v = int(max(0, min(100, v)))
+        if self._drag or v == self._value:
+            return
+        self._value = v
+        if animate and self.isVisible():
+            self._va.stop(); self._va.setStartValue(self._shown); self._va.setEndValue(float(v)); self._va.start()
+        else:
+            self._shown = float(v); self.update()
+
+    # geometry
+    def _pad(self):
+        return 11
+
+    def _x_of(self, v):
+        pad = self._pad()
+        return pad + (self.width() - 2 * pad) * v / 100.0
+
+    def _v_at(self, x):
+        pad = self._pad()
+        return int(round(max(0.0, min(1.0, (x - pad) / max(1.0, self.width() - 2 * pad))) * 100))
+
+    def _user_set(self, v):
+        if v != self._value:
+            self._value = v
+            self._shown = float(v)
+            self.update()
+            self.valueChanged.emit(v)
+
+    def _swell(self, to):
+        self._ga.stop(); self._ga.setStartValue(self._grow); self._ga.setEndValue(to); self._ga.start()
+
+    # input
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self.isEnabled():
+            self._drag = True
+            self._va.stop()
+            self.pressed.emit()
+            self._swell(1.0)
+            self._user_set(self._v_at(e.x()))
+            e.accept()
+        else:
+            super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._drag:
+            self._user_set(self._v_at(e.x()))
+            e.accept()
+        else:
+            super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._drag and e.button() == Qt.LeftButton:
+            self._drag = False
+            self._swell(1.0 if self.underMouse() else 0.0)
+            self.released.emit()
+            e.accept()
+        else:
+            super().mouseReleaseEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        e.accept()                                # a quick second click is just another jump, never "open the app"
+
+    def wheelEvent(self, e):
+        if self.isEnabled():
+            step = 2 if abs(e.angleDelta().y()) < 240 else 5
+            self.pressed.emit()
+            self._user_set(max(0, min(100, self._value + (step if e.angleDelta().y() > 0 else -step))))
+            self.released.emit()
+        e.accept()
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        step = {Qt.Key_Left: -2, Qt.Key_Down: -2, Qt.Key_Right: 2, Qt.Key_Up: 2, Qt.Key_PageDown: -10, Qt.Key_PageUp: 10}.get(k)
+        if k == Qt.Key_Home:
+            self._user_set(0); return
+        if k == Qt.Key_End:
+            self._user_set(100); return
+        if step is None:
+            super().keyPressEvent(e); return
+        self.pressed.emit(); self._user_set(max(0, min(100, self._value + step))); self.released.emit()
+
+    def enterEvent(self, e):
+        self._swell(1.0); super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        if not self._drag:
+            self._swell(0.0)
+        super().leaveEvent(e)
+
+    # paint
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        w, h, g = self.width(), self.height(), self._grow
+        cy = h / 2.0
+        th = 8.0 + 4.0 * g
+        pad = self._pad()
+        x = pad + (w - 2 * pad) * self._shown / 100.0
+        track = QRectF(pad - 3, cy - th / 2, w - 2 * pad + 6, th)
+        base = QColor(self.pal["border"])
+        p.setPen(Qt.NoPen); p.setBrush(base); p.drawRoundedRect(track, th / 2, th / 2)
+        acc = QColor(self.pal["muted"] if (self._muted or not self.isEnabled()) else self.pal[self.colorkey])
+        if x - track.left() > 1:
+            fill = QRectF(track.left(), track.top(), max(th, x - track.left() + 2), th)
+            lg = QLinearGradient(fill.left(), 0, fill.right(), 0)
+            lg.setColorAt(0, acc.darker(112)); lg.setColorAt(1, acc.lighter(118))
+            p.setBrush(lg); p.drawRoundedRect(fill, th / 2, th / 2)
+        r = 7.5 + 2.5 * g
+        if self._drag or g > 0.01:                                           # soft halo under the knob
+            hg = QRadialGradient(QPointF(x, cy), r * 2.4)
+            hg.setColorAt(0, QColor(acc.red(), acc.green(), acc.blue(), int(95 * g))); hg.setColorAt(1, QColor(acc.red(), acc.green(), acc.blue(), 0))
+            p.setBrush(hg); p.drawEllipse(QPointF(x, cy), r * 2.4, r * 2.4)
+        p.setBrush(QColor(0, 0, 0, 55)); p.drawEllipse(QPointF(x, cy + 1.2), r, r)
+        p.setBrush(QColor("#FFFFFF")); p.drawEllipse(QPointF(x, cy), r, r)
+        if self.hasFocus() and not self._drag:
+            p.setPen(QPen(acc, 1.6)); p.setBrush(Qt.NoBrush); p.drawEllipse(QPointF(x, cy), r + 2.5, r + 2.5)
+
+
+_appliers = {}
+
+
+def _applier(kind):
+    if kind not in _appliers:
+        _appliers[kind] = SystemControl.LevelApplier(kind)
+    return _appliers[kind]
+
+
+class LevelCard(QWidget):
+    """Volume / brightness: icon (click = mute), label, percentage and a real slider that controls the system as you drag.
+    It also follows changes made elsewhere (hardware keys, other apps)."""
+    interacting = pyqtSignal(bool)
+    _external = pyqtSignal(object, object)             # value, muted - posted from the polling thread
+
+    def __init__(self, card, pal=None, parent=None):
+        super().__init__(parent)
+        self.pal = _P(pal)
+        label = card.get("label", "")
+        self.kind = card.get("kind") or ("brightness" if (card.get("icon") == "sun" or "bright" in label.lower()) else "volume")
+        self.muted = bool(card.get("muted")) or label.lower() == "muted"
+        self._seen = card.get("value") is not None
+        value = card.get("value")
+        self._gone = False
+        self._misses = 0
+        self.setStyleSheet("background: transparent;")
+        lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(12)
+        self.icon = QToolButton(); self.icon.setFixedSize(34, 34); self.icon.setAutoRaise(True); self.icon.setIconSize(QSize(26, 26))
+        self.icon.setStyleSheet("QToolButton{background:transparent; border:none;}")
+        if self.kind == "volume":
+            self.icon.setCursor(Qt.PointingHandCursor); self.icon.setToolTip("Mute / unmute\nClick to silence or restore the sound.")
+            self.icon.clicked.connect(self._toggle_mute)
+        lay.addWidget(self.icon)
+        col = QVBoxLayout(); col.setSpacing(1); col.setContentsMargins(0, 0, 0, 0)
+        top = QHBoxLayout(); top.setContentsMargins(0, 0, 0, 0)
+        self.title = _label("Volume" if self.kind == "volume" else "Brightness", pal, 10, True)
+        self.pct = _label("", pal, 10, True, "accent")
+        top.addWidget(self.title); top.addStretch(); top.addWidget(self.pct)
+        col.addLayout(top)
+        self.slider = LevelSlider(50 if value is None else value, pal)
+        self.slider.valueChanged.connect(self._changed)
+        self.slider.pressed.connect(lambda: self.interacting.emit(True))
+        self.slider.released.connect(lambda: self.interacting.emit(False))
+        col.addWidget(self.slider)
+        lay.addLayout(col, 1)
+        self._show(self.slider.value())
+        if value is None:
+            self.pct.setText("…")                         # until the first real reading arrives
+        self._external.connect(self._on_external)
+        self._poll_ms = 700 if self.kind == "volume" else 1800
+        self._poll = QTimer(self); self._poll.timeout.connect(self._poll_now); self._poll.start(self._poll_ms)
+        QTimer.singleShot(60, self._poll_now)
+
+    # -- display
+    def _show(self, v):
+        self.muted = self.muted and self.kind == "volume"
+        self.pct.setText("Muted" if self.muted else f"{int(v)}%")
+        if self.kind == "volume":
+            name = "volume-x" if (self.muted or v == 0) else ("volume-1" if v < 50 else "volume-2")
+        else:
+            name = "moon" if v < 12 else "sun"
+        self.icon.setIcon(icons.icon(name, self.pal["accent"] if not self.muted else self.pal["muted"], 26))
+        self.slider.set_muted(self.muted)
+
+    # -- user -> system
+    def _changed(self, v):
+        if self.muted and self.kind == "volume":
+            self.muted = False                          # the volume setter also unmutes
+        self._show(v)
+        _applier(self.kind).set(v)
+
+    def _toggle_mute(self):
+        self.muted = not self.muted
+        self._show(self.slider.value())
+        want = self.muted
+
+        def work():
+            try:
+                SystemControl.set_mute(want)
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    # -- system -> UI (hardware keys etc.)
+    def _poll_now(self):
+        if not self.isVisible() or self.slider.dragging() or self._gone:
+            return
+        kind = self.kind
+
+        def work():
+            try:
+                v = SystemControl.get_volume() if kind == "volume" else SystemControl.get_brightness()
+                m = SystemControl.get_mute() if kind == "volume" else None
+                self._external.emit(v, m)
+            except RuntimeError:
+                pass                                   # the card was closed while we were reading
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_external(self, v, m):
+        if v is None:
+            self._misses += 1
+            if self.kind == "brightness" and self._misses >= 2 and not self._seen and not self._gone:     # (volume still works via media keys)
+                self._gone = True
+                self.slider.setEnabled(False); self.slider.setCursor(Qt.ArrowCursor)
+                self.pct.setText("Not available")
+                self.title.setToolTip("This display doesn't allow software brightness (desktop monitors often don't).\nInstall screen-brightness-control for external monitors.")
+            return
+        self._seen, self._misses = True, 0
+        if m is not None and bool(m) != self.muted and not self.slider.dragging():
+            self.muted = bool(m)
+        if not self.slider.dragging():
+            self.slider.set_value(v)
+            self._show(v)
 
 
 # ===================================================================== browser card
@@ -247,20 +536,15 @@ def build(card: dict, parent=None, pal=None, auto=True) -> QWidget:
     t = card.get("type")
     if t == "browse":
         return BrowseCard(card, pal, auto)
+    if t == "level":
+        return LevelCard(card, pal)
     w = QWidget(parent)
     w.setStyleSheet("background: transparent;")
     lay = None
     if t not in ("windows", "stats", "device"):          # list cards own a vertical layout instead (one layout per widget!)
         lay = QHBoxLayout(w); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(12)
 
-    if t == "level":
-        lay.addWidget(_icon_label(card.get("icon", "volume-2"), "accent", pal, 26))
-        col_ = QVBoxLayout(); col_.setSpacing(5)
-        top = QHBoxLayout(); top.addWidget(_label(card.get("label", ""), pal, 10, True)); top.addStretch()
-        top.addWidget(_label(f"{int(card.get('value', 0))}%", pal, 10, True, "accent"))
-        col_.addLayout(top); col_.addWidget(_Bar(card.get("value", 0), pal))
-        lay.addLayout(col_, 1)
-    elif t == "timer":
+    if t == "timer":
         lay.addWidget(_Ring(card["seconds"], card["ends"], pal))
         col_ = QVBoxLayout(); col_.setSpacing(2)
         col_.addWidget(_label(card.get("label", "Timer"), pal, 12, True)); col_.addWidget(_label("Counting down", pal, 9, False, "muted"))

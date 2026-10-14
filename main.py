@@ -6,9 +6,16 @@ Run:  python main.py          (add --hidden to start in the tray)
 Crash protection: every error is logged (Data/Logs/jarvis.log), native crashes are captured (Data/Logs/crash.log),
 slots/threads can't take the app down, only one copy runs at a time, and run_jarvis.bat restarts after a hard crash.
 """
+import sys
+
+if sys.platform == "win32":
+    # Must run before ANY import that touches COM (pywin32 / comtypes / pycaw / wmi). Qt needs the main thread in a
+    # single-threaded apartment; pywin32 defaults to the multithreaded one, which makes Windows raise 0x8001010e
+    # (RPC_E_WRONG_THREAD) the moment a native dialog or shell COM object is used on the main thread.
+    sys.coinit_flags = 2          # COINIT_APARTMENTTHREADED
+
 import faulthandler
 import os
-import sys
 import threading
 import traceback
 from pathlib import Path
@@ -32,11 +39,26 @@ from PyQt5.QtWidgets import QAction, QApplication, QMenu, QMessageBox, QSystemTr
 from Backend import Config
 from Backend.Config import GRAPHICS_DIR, LOG_DIR, log
 
-try:
-    _crash = open(LOG_DIR / "crash.log", "a", buffering=1)
-    faulthandler.enable(_crash)                      # native crashes (access violations ...) leave a trace
-except Exception:
-    pass
+def _start_crash_log():
+    """Native crashes (access violations ...) leave a trace in Data/Logs/crash.log.
+
+    Windows' faulthandler also reports *handled* first-chance exceptions (a COM call that Qt or a driver catches
+    internally), which is why old logs were full of "fatal exception" entries from a perfectly healthy app. So the file
+    is started fresh when it grows, only the calling thread is dumped, and each session is marked so a real crash is easy to find.
+    """
+    try:
+        path = LOG_DIR / "crash.log"
+        if path.exists() and path.stat().st_size > 200_000:
+            path.write_text("", encoding="utf-8")
+        f = open(path, "a", buffering=1, encoding="utf-8")
+        f.write(f"\n===== session started {__import__('datetime').datetime.now():%Y-%m-%d %H:%M:%S} =====\n")
+        faulthandler.enable(f, all_threads=False)
+        return f
+    except Exception:
+        return None
+
+
+_crash = _start_crash_log()
 
 
 def _excepthook(t, v, tb):

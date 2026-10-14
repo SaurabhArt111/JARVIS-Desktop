@@ -12,7 +12,8 @@ from PyQt5.QtWidgets import (QApplication, QGraphicsOpacityEffect, QHBoxLayout, 
 from Backend import Config, LLM
 from . import cards, icons, theme
 from .theme import col
-from .widgets import IconButton, Waveform
+from .glass import GlassOrb
+from .widgets import IconButton
 
 WIN_W, WIN_H = 620, 420
 TOP = 10
@@ -44,6 +45,7 @@ class DynamicIsland(QWidget):
         self._content = None
         self._speaking = False
         self._wave = None
+        self._glass = []                                  # live GlassOrb widgets in the current content
 
         self._morph = QPropertyAnimation(self, b"pill", self)
         self._morph.setDuration(420)
@@ -105,20 +107,26 @@ class DynamicIsland(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         r = self._pill
         rad = min(r.height() / 2, 30)
-        c = col(self.accent_key, pal=theme.island_pal())
+        pal = theme.island_pal()
+        c = col(self.accent_key, pal=pal)
+        light = QColor(pal["bg"]).lightness() > 128
         # soft outer glow
         for i in range(GLOW, 0, -2):
             a = int(6 * (1 - i / GLOW) ** 1.8) + 1
             p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), a), 2))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(r.adjusted(-i, -i, i, i), rad + i, rad + i)
-        p.setPen(Qt.NoPen); p.setBrush(QColor(0, 0, 0, 255))
+        if light:                                          # "Theme" look on a light app theme: a soft shadow under a bright pill
+            for i in range(5, 0, -1):
+                p.setPen(Qt.NoPen); p.setBrush(QColor(20, 30, 60, 5 * (6 - i)))
+                p.drawRoundedRect(r.adjusted(-i, -i + 2, i, i + 3), rad + i, rad + i)
+        p.setPen(Qt.NoPen); p.setBrush(QColor(pal["bg"]))
         p.drawRoundedRect(r, rad, rad)
-        p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), 85 if self.mode != "idle" else 50), 1.1)); p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), (110 if light else 85) if self.mode != "idle" else 60), 1.1)); p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(r.adjusted(0.6, 0.6, -0.6, -0.6), rad, rad)
         if self.mode == "idle":
             p.setPen(Qt.NoPen); p.setBrush(c)
-            p.drawEllipse(r.center(), 3.5, 3.5)
+            p.drawEllipse(r.center(), 3.5, 3.5)                # (the glow ring above makes it look like a tiny lit bead)
 
     # --------------------------------------------------- show / hide
     def _target_rect(self, w, h):
@@ -151,6 +159,7 @@ class DynamicIsland(QWidget):
         if self._content is not None:
             self._content.hide(); self._content.deleteLater(); self._content = None
         self._wave = None
+        self._glass = []
 
     def _present(self, mode, accent, builder, w, h_fn, duration=420):
         """Common pipeline: fade old content -> morph pill -> fade in new content."""
@@ -211,13 +220,29 @@ class DynamicIsland(QWidget):
         self._dismiss.stop(); self.mode = "hidden"; self._clear_content(); self.hide()
 
     # ------------------------------------------------------ builders
+    def _pal(self):
+        return theme.island_pal()
+
+    def _orb(self, state, size=46):
+        """A small crystal orb for the island's rows (shares the level with the ribbon next to it)."""
+        o = GlassOrb(pal=self._pal(), interactive=False)       # (a light island gives it a dark glass stage automatically)
+        o.setMinimumSize(0, 0); o.setFixedSize(size, size); o.set_state(state)
+        self._glass.append(o)
+        return o
+
+    def _ribbon(self, state, w=110, h=34):
+        r = GlassOrb(ribbon=True, pal=self._pal(), interactive=False)
+        r.setFixedSize(w, h); r.set_state(state)
+        self._glass.append(r)
+        return r
+
     def _row(self, content, spacing=12):
         lay = QHBoxLayout(content); lay.setContentsMargins(8, 4, 8, 4); lay.setSpacing(spacing)
         return lay
 
     def _glyph(self, name, key, size=22, ring=True):
         l = QLabel(); l.setFixedSize(34, 34); l.setAlignment(Qt.AlignCenter)
-        c = theme.island_pal()[key]
+        c = self._pal()[key]
         qc = QColor(c)
         l.setStyleSheet(f"background: rgba({qc.red()},{qc.green()},{qc.blue()},38); border-radius: 17px;" if ring else "background:transparent;")
         l.setPixmap(icons.pixmap(name, c, size))
@@ -226,42 +251,36 @@ class DynamicIsland(QWidget):
     def show_listening(self):
         def build(c):
             lay = self._row(c)
-            lay.addWidget(self._glyph("mic", "ok"))
-            t = QLabel("Listening…"); t.setFont(theme.font(11.5, True)); t.setStyleSheet("color:white;")
+            lay.addWidget(self._orb("listening"))
+            t = QLabel("Listening…"); t.setFont(theme.font(11.5, True)); t.setStyleSheet(f"color:{self._pal()['text']};")
             lay.addWidget(t, 1)
-            self._wave = Waveform(16, "ok"); self._wave.setFixedHeight(30)
-            lay.addWidget(self._wave)
+            lay.addWidget(self._ribbon("listening"))
             return lay
-        self._present("listening", "ok", build, 340, lambda c, l: 56)
+        self._present("listening", "accent", build, 360, lambda c, l: 60)
 
     def show_thinking(self, text="Thinking…"):
         def build(c):
             lay = self._row(c)
-            lay.addWidget(self._glyph("cpu", "warn"))
-            t = QLabel(text if len(text) < 38 else text[:36] + "…"); t.setFont(theme.font(11, False)); t.setStyleSheet("color:#DDD;")
+            lay.addWidget(self._orb("thinking"))
+            t = QLabel(text if len(text) < 38 else text[:36] + "…"); t.setFont(theme.font(11, False)); t.setStyleSheet(f"color:{self._pal()['muted']};")
             lay.addWidget(t, 1)
-            dots = QLabel("●●●"); dots.setStyleSheet(f"color:{theme.island_pal()['accent2']}; letter-spacing:3px;")
-            lay.addWidget(dots)
-            n = {"i": 0}
-            tm = QTimer(dots); tm.timeout.connect(lambda: (n.__setitem__("i", (n["i"] + 1) % 4),
-                                                           dots.setText(("●" * (n["i"] if n["i"] else 1)).ljust(3, "○"))))
-            tm.start(260)
+            lay.addWidget(self._ribbon("thinking", 84, 30))
             return lay
-        self._present("thinking", "warn", build, 360, lambda c, l: 56, duration=360)
+        self._present("thinking", "accent2", build, 380, lambda c, l: 60, duration=360)
 
     def show_input(self):
         def build(c):
             lay = self._row(c)
             lay.addWidget(self._glyph("search", "accent"))
             ed = QLineEdit(); ed.setPlaceholderText(f"Ask {Config.assistant_name()} anything…")
-            ed.setStyleSheet("QLineEdit{background:transparent; border:none; color:white; font-size:15px; padding:6px;}")
+            ed.setStyleSheet(f"QLineEdit{{background:transparent; border:none; color:{self._pal()['text']}; font-size:15px; padding:6px;}}")
             ed.returnPressed.connect(lambda: self._submit(ed.text()))
             ed.textChanged.connect(lambda _t: self._input_activity())
             ed.installEventFilter(self)                     # double-click on the empty box opens the app
             self._edit = ed
             lay.addWidget(ed, 1)
-            mic = IconButton("mic", "Speak\nTalk instead of typing.", 18, color="#BBB", box=34); mic.clicked.connect(self.micRequested.emit)
-            go = IconButton("arrow-up-circle", "Send\nSend your message (Enter).", 22, color=theme.island_pal()["accent"], box=36); go.clicked.connect(lambda: self._submit(ed.text()))
+            mic = IconButton("mic", "Speak\nTalk instead of typing.", 18, color=self._pal()["muted"], box=34); mic.clicked.connect(self.micRequested.emit)
+            go = IconButton("arrow-up-circle", "Send\nSend your message (Enter).", 22, color=self._pal()["accent"], box=36); go.clicked.connect(lambda: self._submit(ed.text()))
             lay.addWidget(mic); lay.addWidget(go)
             return lay
         self._present("input", "accent", build, 480, lambda c, l: 58)
@@ -296,34 +315,36 @@ class DynamicIsland(QWidget):
             v = QVBoxLayout(c); v.setContentsMargins(8, 6, 8, 6); v.setSpacing(8)
             top = QHBoxLayout(); top.setSpacing(10)
             top.addWidget(self._glyph(result.icon if icons.exists(result.icon) else "cpu", key, 20))
-            name = QLabel(Config.assistant_name() + (f"  ·  via {LLM.NAMES.get(prov, prov)}" if prov and result.kind == 'chat' else '')); name.setFont(theme.font(9, True)); name.setStyleSheet(f"color:{theme.island_pal()[key]};")
+            name = QLabel(Config.assistant_name() + (f"  ·  via {LLM.NAMES.get(prov, prov)}" if prov and result.kind == 'chat' else '')); name.setFont(theme.font(9, True)); name.setStyleSheet(f"color:{self._pal()[key]};")
             top.addWidget(name)
-            self._wave = Waveform(10, key, bar_w=2, gap=3); self._wave.setFixedHeight(16); self._wave.mode = "idle"
+            self._wave = self._ribbon("speaking", 64, 22)                 # flowing light while Jarvis talks
             self._wave.setVisible(self._speaking)
             top.addWidget(self._wave)
             top.addStretch(1)
             if not compact or True:
-                cp = IconButton("copy", "Copy\nCopy this answer.", 14, color="#999", box=26)
+                cp = IconButton("copy", "Copy\nCopy this answer.", 14, color=self._pal()["muted"], box=26)
                 from PyQt5.QtGui import QGuiApplication as G
                 cp.clicked.connect(lambda: G.clipboard().setText(result.text))
                 top.addWidget(cp)
-                op = IconButton("message-square", "Open in app\nSee this in the chat window.", 14, color="#999", box=26); op.clicked.connect(self.openChatRequested.emit)
+                op = IconButton("message-square", "Open in app\nSee this in the chat window.", 14, color=self._pal()["muted"], box=26); op.clicked.connect(self.openChatRequested.emit)
                 top.addWidget(op)
-                self._stop_btn = IconButton("volume-x", "Stop speaking\nSilence this answer.", 14, color="#999", box=26); self._stop_btn.clicked.connect(self.stopRequested.emit)
+                self._stop_btn = IconButton("volume-x", "Stop speaking\nSilence this answer.", 14, color=self._pal()["muted"], box=26); self._stop_btn.clicked.connect(self.stopRequested.emit)
                 self._stop_btn.setVisible(self._speaking)
                 top.addWidget(self._stop_btn)
-                x = IconButton("x", "Dismiss\nClose this card.", 14, color="#999", box=26); x.clicked.connect(self.collapse)
+                x = IconButton("x", "Dismiss\nClose this card.", 14, color=self._pal()["muted"], box=26); x.clicked.connect(self.collapse)
                 top.addWidget(x)
             v.addLayout(top)
-            cw = cards.build(card, pal=theme.island_pal(), auto=True) if card else None
+            cw = cards.build(card, pal=self._pal(), auto=True) if card else None
             if not compact and not (card and card.get('type') == 'browse' and result.kind == 'action'):
-                body = QLabel(result.text); body.setWordWrap(True); body.setFont(theme.font(11)); body.setStyleSheet("color:#F2F6FA;")
+                body = QLabel(result.text); body.setWordWrap(True); body.setFont(theme.font(11)); body.setStyleSheet(f"color:{self._pal()['text']};")
                 body.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 v.addWidget(body)
+            if cw is not None and hasattr(cw, 'interacting'):          # a slider is being dragged: never dismiss under the finger
+                cw.interacting.connect(lambda on: self._dismiss.stop() if on else self._dismiss.start(2600))
             if cw is not None and hasattr(cw, 'finished'):
                 cw.finished.connect(lambda _m: self._dismiss.start(1800))     # browser card opened -> tidy away
             if cw:
-                holder = QFrame(); holder.setObjectName("cardholder"); holder.setStyleSheet("QFrame#cardholder{background:rgba(255,255,255,14); border-radius:12px;}")
+                holder = QFrame(); holder.setObjectName("cardholder"); holder.setStyleSheet(f"QFrame#cardholder{{background:{self._pal()['panel2']}; border-radius:12px;}}")
                 hl = QVBoxLayout(holder); hl.setContentsMargins(12, 10, 12, 10); hl.addWidget(cw); v.addWidget(holder)
             return v
 
@@ -336,7 +357,8 @@ class DynamicIsland(QWidget):
         long_text = len(result.text)
         w = 520 if long_text > 160 and not compact else w
         self._present("result", key, build, w, height)
-        base = 3.8 if compact else max(5.0, min(24.0, 2.5 + long_text * 0.05))
+        is_level = bool(card) and card.get("type") == "level"
+        base = 6.0 if is_level else 3.8 if compact else max(5.0, min(24.0, 2.5 + long_text * 0.05))
         if card and card.get('type') == 'browse':
             base = 14.0 if card.get('auto_secs') else 30.0
         spoken = result.speak and not getattr(self.engine, "muted", False) and result.kind != "info" and self.engine.speak_replies or result.speak
@@ -351,14 +373,14 @@ class DynamicIsland(QWidget):
         def build(c):
             v = QVBoxLayout(c); v.setContentsMargins(8, 6, 8, 6); v.setSpacing(10)
             card = {"type": "notify", "icon": "clock" if is_timer else "bell", "title": title, "subtitle": sub}
-            v.addWidget(cards.build(card, pal=theme.island_pal()))
+            v.addWidget(cards.build(card, pal=self._pal()))
             row = QHBoxLayout(); row.setSpacing(10)
             ok = QPushButton("Dismiss"); ok.setCursor(Qt.PointingHandCursor)
-            ok.setStyleSheet(f"QPushButton{{background:{theme.C['accent']}; color:white; border:none; border-radius:14px; padding:7px 18px; font-weight:600;}}")
+            ok.setStyleSheet(f"QPushButton{{background:{self._pal()['accent']}; color:white; border:none; border-radius:14px; padding:7px 18px; font-weight:600;}}")
             ok.clicked.connect(self.collapse)
             sn = QPushButton("Snooze 5 min"); sn.setCursor(Qt.PointingHandCursor)
-            sn.setStyleSheet("QPushButton{background:rgba(255,255,255,22); color:white; border:none; border-radius:14px; padding:7px 18px;}"
-                             "QPushButton:hover{background:rgba(255,255,255,40);}")
+            sn.setStyleSheet(f"QPushButton{{background:{self._pal()['panel2']}; color:{self._pal()['text']}; border:none; border-radius:14px; padding:7px 18px;}}"
+                             f"QPushButton:hover{{background:{self._pal()['border']};}}")
             sn.clicked.connect(lambda: (self.snoozeRequested.emit(sub if not is_timer else title, 5), self.collapse()))
             row.addWidget(ok); row.addWidget(sn); row.addStretch()
             v.addLayout(row)
@@ -397,8 +419,9 @@ class DynamicIsland(QWidget):
             self.show_thinking(text)
 
     def _on_level(self, v):
-        if self._wave is not None and self.mode == "listening":
-            self._wave.level = max(self._wave.level, v)
+        if self.mode == "listening":
+            for g in self._glass:
+                g.set_level(v)
 
     def _on_result(self, result):
         if self.enabled:

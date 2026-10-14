@@ -368,7 +368,7 @@ class ReactorOrb(QWidget):
         p.drawPixmap(int(cx - sz / 2), int(cy - sz / 2), icons.pixmap(ic, "#06121C", sz, 2.2))
 
 
-# ============================================ Particle orb (native port of Frontend/Graphics/Jarvis.html)
+# ============================================ Particle orb (3D dot sphere)
 class ParticleOrb(QWidget):
     """700 dots on a rotating sphere, sweeping glow bands, an equatorial ring and orbiting particles - on a dark stage."""
     clicked = pyqtSignal()
@@ -495,10 +495,11 @@ class ParticleOrb(QWidget):
 
 
 def make_orb(style=None):
-    """Create the Home centre visual: Reactor (arc-reactor rings) | Particles (Jarvis.html sphere) | Aura (soft gradient)."""
+    """Create the Home centre visual: Glass (flowing light band in a crystal orb) | Reactor (rings) | Particles | Aura."""
     from Backend import Config
-    style = (style or Config.get("OrbStyle", "Reactor")).lower()
-    return {"particles": ParticleOrb, "aura": AuraOrb}.get(style, ReactorOrb)()
+    from .glass import GlassOrb
+    style = (style or Config.get("OrbStyle", "Glass")).lower()
+    return {"particles": ParticleOrb, "aura": AuraOrb, "reactor": ReactorOrb}.get(style, GlassOrb)()
 
 
 # ============================================================ data widgets

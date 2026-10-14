@@ -281,20 +281,20 @@ def _one(t, ctx):
     if re.match(r"^(?:toggle mute|mute/unmute)$", t):
         ok, msg = SC.toggle_mute()
         muted = SC.get_mute()
-        return Result(msg, ok=ok, icon="volume-x" if muted else "volume-2", card={"type": "level", "label": "Muted" if muted else "Volume", "value": 0 if muted else (SC.get_volume() or 50), "icon": "volume-x" if muted else "volume-2"} if ok else None)
+        return Result(msg, ok=ok, icon="volume-x" if muted else "volume-2", card={"type": "level", "kind": "volume", "muted": bool(muted), "label": "Muted" if muted else "Volume", "value": SC.get_volume() or 50, "icon": "volume-x" if muted else "volume-2"} if ok else None)
     if re.match(r"^(?:mute|silence)(?: (?:the )?(?:volume|sound|audio|pc|computer|laptop))?$|^(?:volume|sound) mute$|^turn off (?:the )?(?:sound|volume)$", t):
         ok, msg = SC.set_mute(True)
-        return Result("Muted." if ok else msg, ok=ok, icon="volume-x", card={"type": "level", "label": "Muted", "value": 0, "icon": "volume-x"} if ok else None)
+        return Result("Muted." if ok else msg, ok=ok, icon="volume-x", card={"type": "level", "kind": "volume", "muted": True, "label": "Muted", "value": SC.get_volume() or 50, "icon": "volume-x"} if ok else None)
     if re.match(r"^unmute(?: (?:the )?(?:volume|sound|audio))?$|^(?:volume|sound) unmute$|^turn on (?:the )?(?:sound|volume)$", t):
         ok, msg = SC.set_mute(False)
         v = SC.get_volume()
-        return Result("Unmuted." if ok else msg, ok=ok, icon="volume-2", card={"type": "level", "label": "Volume", "value": v if v is not None else 50, "icon": "volume-2"} if ok else None)
+        return Result("Unmuted." if ok else msg, ok=ok, icon="volume-2", card={"type": "level", "kind": "volume", "label": "Volume", "value": v if v is not None else 50, "icon": "volume-2"} if ok else None)
     m = re.match(r"^(?:set )?(?:the )?(volume|brightness)(?: to| at)?\s+(\d{1,3})\s*(?:%|percent)?$", t) or re.match(r"^(?:set|change|turn)\s+(?:the\s+)?(volume|brightness)\s+(?:to|at)\s+(\d{1,3})", t)
     if m:
         what, v = m.group(1), int(m.group(2))
         ok, msg = (SC.set_volume(v) if what == "volume" else SC.set_brightness(v))
         return Result(msg, ok=ok, icon="volume-2" if what == "volume" else "sun",
-                      card={"type": "level", "label": what.title(), "value": min(v, 100), "icon": "volume-2" if what == "volume" else "sun"} if ok else None)
+                      card={"type": "level", "kind": what, "label": what.title(), "value": min(v, 100), "icon": "volume-2" if what == "volume" else "sun"} if ok else None)
     m = re.match(r"^(?:turn |make it |bring )?(?:the )?(volume|sound|brightness)\s+(up|down)$|^(increase|decrease|raise|lower|reduce)\s+(?:the )?(volume|sound|brightness)$|^(louder|quieter|brighter|dimmer)$", t)
     if m:
         g = [x for x in m.groups() if x]
@@ -304,7 +304,7 @@ def _one(t, ctx):
         ok, msg = fn(10 if up else -10)
         val = SC.get_brightness() if is_b else SC.get_volume()
         icon = "sun" if is_b else ("volume-2" if up else "volume-1")
-        return Result(msg, ok=ok, icon=icon, card={"type": "level", "label": "Brightness" if is_b else "Volume", "value": val if val is not None else 50, "icon": icon} if ok else None)
+        return Result(msg, ok=ok, icon=icon, card={"type": "level", "kind": "brightness" if is_b else "volume", "label": "Brightness" if is_b else "Volume", "value": val if val is not None else 50, "icon": icon} if ok else None)
     if re.match(r"^(?:play|pause|resume)(?: the)?(?: music| media| song| video)?$|^play pause$|^(?:pause|resume) (?:music|media|song|video)$", t):
         ok, msg = SC.media("playpause")
         return Result(msg, ok=ok, icon="play-circle", card={"type": "info", "title": "Play / Pause", "icon": "play-circle"} if ok else None)

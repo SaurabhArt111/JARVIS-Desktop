@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollAre
 
 from Backend import Config, SystemControl
 from . import icons, theme
+from .cards import LevelCard
 from .flow import FlowLayout
 from .widgets import Card, Gauge, IconButton, Sparkline, _STATE_LABEL, make_orb
 
@@ -77,6 +78,11 @@ class HomePage(QWidget):
         self.batt = _lbl("", 9.5, color="muted")
         self.sysp.body.addWidget(self.batt)
         left.addWidget(self.sysp)
+        self.ctlp = Card("Sound & display", "volume-2")           # real sliders: drag to change the system volume / brightness
+        self.vol = LevelCard({"type": "level", "kind": "volume", "label": "Volume", "value": None})
+        self.bri = LevelCard({"type": "level", "kind": "brightness", "label": "Brightness", "value": None})
+        self.ctlp.body.addWidget(self.vol); self.ctlp.body.addSpacing(2); self.ctlp.body.addWidget(self.bri)
+        left.addWidget(self.ctlp)
         self.netp = Card("Network", "activity")
         self.up_l, self.dn_l = _lbl("↑  Upload  0 KB/s", 10, True, color="ok"), _lbl("↓  Download  0 KB/s", 10, True, color="accent")
         self.up_s, self.dn_s = Sparkline("ok"), Sparkline("accent")

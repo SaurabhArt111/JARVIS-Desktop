@@ -4,10 +4,13 @@
 Nothing here deletes or shuts anything down. Lock and sleep are the only power
 actions. All functions return (ok: bool, message: str).
 """
+import contextlib
 import datetime
+import gc
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -34,7 +37,36 @@ def _need_win():
     return False, "That system control is available on Windows only."
 
 
-# ------------------------------------------------------------------ volume
+# ------------------------------------------------------------------ COM safety
+@contextlib.contextmanager
+def _com():
+    """Initialise COM for *this* thread and release it again afterwards.
+
+    COM is per-thread. Skills and the sliders run on worker threads, which have no COM apartment of their own, and a
+    COM object released after CoUninitialize (or used from the wrong thread) is what raises RPC_E_WRONG_THREAD
+    (0x8001010e). Every COM call below therefore lives inside this scope and drops its interface pointers before leaving it.
+    """
+    if not IS_WIN:
+        yield
+        return
+    inited = False
+    try:
+        import comtypes
+        comtypes.CoInitialize()
+        inited = True
+    except Exception:
+        pass
+    try:
+        yield
+    finally:
+        gc.collect()                         # release interface pointers while COM is still alive
+        if inited:
+            try:
+                comtypes.CoUninitialize()
+            except Exception:
+                pass
+
+
 def _endpoint():
     from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
     from comtypes import CLSCTX_ALL
@@ -43,12 +75,17 @@ def _endpoint():
     return ctypes.cast(iface, ctypes.POINTER(IAudioEndpointVolume))
 
 
+# ------------------------------------------------------------------ volume
 def get_volume():
     """Return 0-100 or None."""
     if not IS_WIN:
         return None
     try:
-        return round(_endpoint().GetMasterVolumeLevelScalar() * 100)
+        with _com():
+            ep = _endpoint()
+            v = round(ep.GetMasterVolumeLevelScalar() * 100)
+            del ep
+            return v
     except Exception:
         return None
 
@@ -58,9 +95,11 @@ def set_volume(level):
         return _need_win()
     level = max(0, min(100, int(level)))
     try:
-        ep = _endpoint()
-        ep.SetMute(0, None)
-        ep.SetMasterVolumeLevelScalar(level / 100.0, None)
+        with _com():
+            ep = _endpoint()
+            ep.SetMute(0, None)
+            ep.SetMasterVolumeLevelScalar(level / 100.0, None)
+            del ep
         return True, f"Volume set to {level} percent."
     except Exception:
         # fallback without pycaw: each key press = 2%
@@ -84,7 +123,11 @@ def get_mute():
     if not IS_WIN:
         return None
     try:
-        return bool(_endpoint().GetMute())
+        with _com():
+            ep = _endpoint()
+            m = bool(ep.GetMute())
+            del ep
+            return m
     except Exception:
         return None
 
@@ -93,7 +136,10 @@ def set_mute(muted: bool):
     if not IS_WIN:
         return _need_win()
     try:
-        _endpoint().SetMute(1 if muted else 0, None)
+        with _com():
+            ep = _endpoint()
+            ep.SetMute(1 if muted else 0, None)
+            del ep
         return True, "Muted." if muted else "Unmuted."
     except Exception:
         cur = get_mute()
@@ -113,6 +159,11 @@ def toggle_mute():
 
 
 # -------------------------------------------------------------- brightness
+def _wmi():
+    import wmi
+    return wmi.WMI(namespace="wmi")
+
+
 def get_brightness():
     try:
         import screen_brightness_control as sbc
@@ -122,9 +173,11 @@ def get_brightness():
         pass
     if IS_WIN:
         try:
-            import pythoncom, wmi
-            pythoncom.CoInitialize()
-            return int(wmi.WMI(namespace="wmi").WmiMonitorBrightness()[0].CurrentBrightness)
+            with _com():
+                c = _wmi()
+                v = int(c.WmiMonitorBrightness()[0].CurrentBrightness)
+                del c
+                return v
         except Exception:
             return None
     return None
@@ -140,9 +193,10 @@ def set_brightness(level):
         pass
     if IS_WIN:
         try:
-            import pythoncom, wmi
-            pythoncom.CoInitialize()
-            wmi.WMI(namespace="wmi").WmiMonitorBrightnessMethods()[0].WmiSetBrightness(level, 0)
+            with _com():
+                c = _wmi()
+                c.WmiMonitorBrightnessMethods()[0].WmiSetBrightness(level, 0)
+                del c
             return True, f"Brightness set to {level} percent."
         except Exception as e:
             log.info("brightness failed: %s", e)
@@ -154,6 +208,47 @@ def change_brightness(delta):
     if cur is None:
         return False, "I couldn't read the current brightness."
     return set_brightness(cur + delta)
+
+
+class LevelApplier:
+    """Applies slider values on ONE long-lived worker thread.
+
+    While you drag a slider dozens of values arrive per second; hardware calls (WMI / the audio endpoint) take
+    50-300 ms each. This keeps only the newest value, so the system follows your finger without piling up threads.
+    """
+
+    def __init__(self, kind):
+        self.kind = kind                          # "volume" | "brightness"
+        self._want = None
+        self._ev = threading.Event()
+        self._lock = threading.Lock()
+        self._stop = False
+        self._th = threading.Thread(target=self._run, name=f"apply-{kind}", daemon=True)
+        self._th.start()
+
+    def set(self, value):
+        with self._lock:
+            self._want = int(max(0, min(100, value)))
+        self._ev.set()
+
+    def close(self):
+        self._stop = True
+        self._ev.set()
+
+    def _run(self):
+        with _com():                              # one apartment for the whole life of this thread
+            while not self._stop:
+                self._ev.wait()
+                self._ev.clear()
+                with self._lock:
+                    v, self._want = self._want, None
+                if v is None or self._stop:
+                    continue
+                try:
+                    (set_volume if self.kind == "volume" else set_brightness)(v)
+                except Exception as e:
+                    log.info("%s slider failed: %s", self.kind, e)
+                time.sleep(0.03)
 
 
 # ------------------------------------------------------------------- media
