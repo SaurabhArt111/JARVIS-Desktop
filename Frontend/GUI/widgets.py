@@ -437,8 +437,11 @@ class ParticleOrb(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
         stage = QRectF(self.rect()).adjusted(2, 2, -2, -2)
-        p.setBrush(QColor("#050608")); p.setPen(QPen(col("border"), 1)); p.drawRoundedRect(stage, 24, 24)
-        p.setClipRect(stage.toRect())
+        if theme.dark:                                  # dark app: the dots float straight on the page, no backdrop box
+            p.setClipRect(self.rect())
+        else:                                           # light app: white dots need a dark glass card to be seen
+            p.setBrush(QColor("#05060800")); p.setPen(QPen(col("border"), 1)); p.drawRoundedRect(stage, 24, 24)
+            p.setClipRect(stage.toRect())
         cx, cy = w / 2, h / 2 - (8 if self.state == "thinking" else 0)
         R = min(w, h) * 0.30 * (1 + 0.1 * self._amp)
         base = QColor(theme.C["err"] if self.state == "error" else theme.C["accent"])
