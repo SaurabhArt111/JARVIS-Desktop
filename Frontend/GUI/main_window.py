@@ -12,6 +12,7 @@ from .chat import ToastHost
 from .chatpage import ChatPage
 from .control import ControlPage
 from .device import DevicePage
+from .customize import CustomizePage
 from .home import HomePage
 from .settings import SettingsPage
 from .skills import SkillsPage
@@ -22,7 +23,10 @@ PAGES = [("home", "Home", "home", "Home\nYour dashboard: system status, quick ac
          ("control", "Displays", "monitor", "Displays & windows\nSee every window on every display. Drag to move, click to control."),
          ("device", "Device", "cpu", "Device\nYour computer's full configuration."),
          ("skills", "Commands", "grid", "Commands\nEverything Jarvis can do - click to try it."),
+         ("customize", "Customize", "sliders", "Customize\nPick your Home orb and the Dynamic Island look."),
          ("settings", "Settings", "settings", "Settings\nAI, voice, microphone, island, browser and theme.")]
+
+SETTINGS_I = [p[0] for p in PAGES].index("settings")
 
 
 class Backdrop(QWidget):
@@ -170,7 +174,7 @@ class MainWindow(QMainWindow):
         self.banner_ic = QLabel(); self.banner_txt = QLabel(); self.banner_txt.setFont(theme.font(10, True))
         self.banner_btn = QPushButton("Set up AI"); self.banner_btn.setProperty("kind", "primary"); self.banner_btn.setCursor(Qt.PointingHandCursor)
         self.banner_btn.setToolTip("Set up AI\nAdd a free Groq or Cohere key, or install a local model.")
-        self.banner_btn.clicked.connect(lambda: (self.go(5), self.settings._goto("ai")))
+        self.banner_btn.clicked.connect(lambda: (self.go(SETTINGS_I), self.settings._goto("ai")))
         bl.addWidget(self.banner_ic); bl.addWidget(self.banner_txt, 1); bl.addWidget(self.banner_btn)
         col.addWidget(self.banner)
         self.stack = QStackedWidget(); col.addWidget(self.stack, 1)
@@ -179,7 +183,7 @@ class MainWindow(QMainWindow):
         self.toasts = ToastHost(self)
         self.settings = SettingsPage(engine)
         self._make_pages()
-        self.stack.addWidget(self.settings)         # index 5
+        self.stack.addWidget(self.settings)         # last page
         self.settings.saved.connect(self._settings_saved)
         self.settings.themePreview.connect(self._theme_preview)
         self.settings.goDevice.connect(lambda: self.go(3))
@@ -189,7 +193,7 @@ class MainWindow(QMainWindow):
         self.title.island.toggled.connect(self._island)
         self.title.mic.clicked.connect(lambda: engine.set_mic(not engine.hub.enabled))
         self.title.mic.setToolTip("Microphone\nClick to turn the microphone on or off. This is the master switch.")
-        self.title.ai.clicked.connect(lambda: (self.go(5), self.settings._goto("ai")))
+        self.title.ai.clicked.connect(lambda: (self.go(SETTINGS_I), self.settings._goto("ai")))
 
         e = engine
         e.stateChanged.connect(self._state)
@@ -216,11 +220,14 @@ class MainWindow(QMainWindow):
             self.stack.removeWidget(w); w.deleteLater()
         e = self.engine
         self.home, self.chat, self.control = HomePage(e), ChatPage(e), ControlPage(e)
-        self.device, self.skills = DevicePage(e), SkillsPage()
-        for pg in (self.home, self.chat, self.control, self.device, self.skills):
+        self.device, self.skills, self.customize = DevicePage(e), SkillsPage(), CustomizePage(e)
+        for pg in (self.home, self.chat, self.control, self.device, self.skills, self.customize):
             self.stack.addWidget(pg)
         if getattr(self, "settings", None) is not None:
             self.stack.addWidget(self.settings)
+        self.customize.orbChosen.connect(lambda _k: self.home.replace_orb())
+        self.customize.islandLookChanged.connect(self.settingsApplied.emit)
+        self.customize.goSettings.connect(lambda key: (self.go(SETTINGS_I), self.settings._goto(key)))
         self.home.micClicked.connect(self.micRequested.emit)
         self.chat.micClicked.connect(self.micRequested.emit)
         self.home.commandRequested.connect(self.quietCommand.emit)
@@ -228,7 +235,7 @@ class MainWindow(QMainWindow):
         self.skills.commandRequested.connect(lambda t: (self.go(1), self.commandRequested.emit(t)))
         self.control.toast.connect(self.toasts.show_toast)
         self.device.toast.connect(self.toasts.show_toast)
-        self.device.goSettings.connect(lambda: (self.go(5), self.settings._goto("ai")))
+        self.device.goSettings.connect(lambda: (self.go(SETTINGS_I), self.settings._goto("ai")))
         self.home.set_state(self.engine.state)
         self.chat.on_mic(self.engine.hub.state)
         self.stack.setCurrentIndex(cur)
@@ -301,10 +308,6 @@ class MainWindow(QMainWindow):
 
     def _theme_preview(self, mode, accent, size):
         theme.apply(mode, accent, size)
-        try:                                   # orb style previews in memory only; it is written when you press Save
-            Config.load()["OrbStyle"] = self.settings._val("OrbStyle")
-        except Exception:
-            pass
         self.apply_theme()
 
     def apply_theme(self):

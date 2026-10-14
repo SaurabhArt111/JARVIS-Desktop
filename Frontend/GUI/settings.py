@@ -357,7 +357,6 @@ class SettingsPage(QWidget):
         self._add(c, self._switch("IslandEnabled", "Enable the Dynamic Island", "The pill at the top of your screen that listens, thinks and shows answers.", True))
         self._add(c, self._switch("IslandMini", "Always show the mini island", "A small pill that stays at the top of your screen. Click it to type, double-click it to open Jarvis.", True))
         self._add(c, self._combo("IslandDisplay", "Show on display", "cursor = whichever screen your mouse is on.", ["cursor", "primary", "1", "2", "3", "4"], width=160))
-        self._add(c, self._seg("IslandTheme", "Island look", "Black = always black like an iPhone. Theme = a light island on a light app theme, black on dark.", ["Black", "Theme"]))
         bc = self._card("browser", "Browser tasks", "globe")
         self._add(bc, self._seg("BrowserMode", "When a task opens a website", "Countdown = the island shows it and opens in 3 s. Ask = wait for you. Direct = open immediately.",
                                 ["countdown", "ask", "direct"]), divider=False)
@@ -376,7 +375,6 @@ class SettingsPage(QWidget):
         sw = Swatches(Config.get("Accent", "Blue")); sw.changed.connect(self._touch); sw.changed.connect(lambda _: self._preview())
         self.f["Accent"] = (sw, "swatch")
         self._add(c, Row("Accent colour", "Buttons, highlights and the orb.", sw, "accent colour color"))
-        self._add(c, self._seg("OrbStyle", "Home visual", "Glass = a crystal orb with a flowing band of light that follows your voice. Reactor = rings and ticks. Particles = 3D dot sphere. Aura = soft gradient orb.", ["Glass", "Reactor", "Particles", "Aura"], live=True))
         self._add(c, self._seg("FontSize", "Text size", "Make everything a little smaller or larger.", list(theme.SIZES), live=True))
 
         # ---------------- Safety

@@ -33,7 +33,7 @@ Master switch: title-bar "Mic" pill, Settings > Voice, tray menu, or say "stop l
 waiting for the rest of the sentence, and never hears Jarvis's own voice.
 
 ## Home visual
-Settings > Appearance > *Home visual*: **Glass** (default: a crystal orb with a flowing band of light that follows your voice and morphs into a ribbon), **Reactor** (rings and ticks), **Particles** (3D dot sphere) or **Aura** (soft gradient). The Dynamic Island uses the same glass wave while listening, thinking and speaking, and *Island look* switches it between always-black and theme-following.
+The **Customize** page (side nav) > *Home orb*, with live previews you can switch between Idle / Listening / Thinking / Speaking, saved instantly: **Glass** (default: a crystal orb with a flowing band of light that follows your voice and morphs into a ribbon), **Reactor** (rings and ticks), **Particles** (3D dot sphere) or **Aura** (soft gradient). The Dynamic Island uses the same glass wave while listening, thinking and speaking, and *Island look* switches it between always-black and theme-following.
 
 Volume and brightness are real sliders (Home > Sound & display, and in the island): click or drag, mouse wheel and arrow keys fine-tune, and they follow the hardware volume keys.
 On short screens (e.g. 1366x768) the Home page switches to a compact layout and its side columns scroll instead of overlapping.

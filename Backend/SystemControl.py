@@ -68,9 +68,13 @@ def _com():
 
 
 def _endpoint():
+    """The speaker's IAudioEndpointVolume - works with both old and new pycaw (new ones wrap the device)."""
     from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
     from comtypes import CLSCTX_ALL
     dev = AudioUtilities.GetSpeakers()
+    ev = getattr(dev, "EndpointVolume", None)           # pycaw >= 2024: AudioDevice wrapper
+    if ev is not None:
+        return ev
     iface = dev.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
     return ctypes.cast(iface, ctypes.POINTER(IAudioEndpointVolume))
 
@@ -90,22 +94,38 @@ def get_volume():
         return None
 
 
+def _pycaw_missing():
+    try:
+        import pycaw.pycaw  # noqa: F401
+        return False
+    except Exception:
+        return True
+
+
 def set_volume(level):
     if not IS_WIN:
         return _need_win()
     level = max(0, min(100, int(level)))
-    try:
-        with _com():
-            ep = _endpoint()
-            ep.SetMute(0, None)
-            ep.SetMasterVolumeLevelScalar(level / 100.0, None)
-            del ep
-        return True, f"Volume set to {level} percent."
-    except Exception:
-        # fallback without pycaw: each key press = 2%
+    last = None
+    for _ in range(2):                                   # one quiet retry: the audio service sometimes answers late
+        try:
+            with _com():
+                ep = _endpoint()
+                ep.SetMute(0, None)
+                ep.SetMasterVolumeLevelScalar(level / 100.0, None)
+                del ep
+            return True, f"Volume set to {level} percent."
+        except Exception as e:
+            last = e
+            time.sleep(0.08)
+    log.warning("set_volume(%s) failed: %r", level, last)
+    if _pycaw_missing():
+        # Only without pycaw we cannot read the volume, so the one way left is the media keys. Each press is 2%.
+        # (It used to do this on ANY error, which made the volume sweep down to 0 and climb back up.)
         _key(VK["down"], 50)
         _key(VK["up"], level // 2)
         return True, f"Volume set to about {level} percent."
+    return False, "I couldn't change the volume right now."
 
 
 def change_volume(delta):

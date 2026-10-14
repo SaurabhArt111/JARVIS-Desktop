@@ -98,7 +98,7 @@ class HomePage(QWidget):
         root.addWidget(self.left_scroll)
 
         # ---------------------------------------------------------- center
-        mid = QVBoxLayout(); mid.setSpacing(4)
+        mid = self._mid = QVBoxLayout(); mid.setSpacing(4)
         self.clock = QLabel(); self.clock.setAlignment(Qt.AlignCenter)
         self.date = _lbl("", 11, False, role="muted"); self.date.setAlignment(Qt.AlignCenter)
         mid.addWidget(self.clock); mid.addWidget(self.date)
@@ -177,6 +177,20 @@ class HomePage(QWidget):
         self.clock.setStyleSheet(f"color:{theme.C['text']}; background:transparent;")
         self.orb.setMinimumSize(200 if compact else 240, 200 if compact else 240)
 
+    def replace_orb(self, style=None):
+        """Swap the centre visual live (used by the Customize page)."""
+        old = self.orb
+        i = self._mid.indexOf(old)
+        new = make_orb(style)
+        new.clicked.connect(self.micClicked.emit)
+        new.setToolTip(old.toolTip())
+        self._mid.insertWidget(i, new, 1)
+        self._mid.removeWidget(old); old.hide(); old.deleteLater()
+        self.orb = new
+        n = 200 if self._compact else 240
+        self.orb.setMinimumSize(n, n)
+        self.orb.set_state(getattr(self, "_cur_state", "idle"))
+
     # --------------------------------------------------------------- live
     def set_hint(self):
         w = Config.wake_words()
@@ -184,6 +198,7 @@ class HomePage(QWidget):
         self.hint.setText(f"Say “{' / '.join(x.title() for x in w[:2])}”   ·   press {hk}   ·   or click the orb")
 
     def set_state(self, state):
+        self._cur_state = state
         self.orb.set_state(state)
         key = {"idle": "accent", "listening": "accent", "thinking": "accent2", "speaking": "accent", "error": "err"}[state]
         self.state_l.setText(_STATE_LABEL[state])
