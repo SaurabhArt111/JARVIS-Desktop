@@ -147,3 +147,34 @@ def open_url(url: str, browser_id: str = None):
             return True, "Opened in your default browser"
         except Exception:
             return False, f"Couldn't open the link: {e}"
+
+
+# ------------------------------------------------------------------------------ "in brave", "on the chrome browser"
+_KNOWN_NAMES = {"chrome": "Google Chrome", "edge": "Microsoft Edge", "firefox": "Mozilla Firefox", "brave": "Brave", "opera": "Opera",
+                "opera gx": "Opera GX", "vivaldi": "Vivaldi", "safari": "Safari", "chromium": "Chromium", "arc": "Arc"}
+
+
+def _norm_name(name: str) -> str:
+    n = re.sub(r"\b(?:the|my|web|browser|app|application|google|microsoft|mozilla|please|window|tab|new)\b", " ", (name or "").lower())
+    return " ".join(n.split())
+
+
+def resolve(name: str):
+    """Turn a spoken browser/app name into something Browsers.open_url can use.
+
+    -> installed browser dict        {"id", "name", "path"}
+    -> {"use_default": True}         "in my browser" / "in the browser"
+    -> {"missing": True, "name": X}  a real browser name that is NOT installed (say so - don't guess)
+    -> None                          not a browser at all
+    """
+    n = _norm_name(name)
+    raw = (name or "").lower()
+    if not n:
+        return {"use_default": True} if re.search(r"\bbrowser\b", raw) else None
+    for b in list_browsers():
+        bn = _norm_name(b["name"])
+        if n in (b["id"], bn) or n.replace(" ", "") == b["id"] or n.replace(" ", "") == bn.replace(" ", ""):
+            return b
+    if n in _KNOWN_NAMES or n.replace(" ", "") in {k.replace(" ", "") for k in _KNOWN_NAMES}:
+        return {"missing": True, "name": _KNOWN_NAMES.get(n, n.title())}
+    return None

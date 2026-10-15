@@ -105,7 +105,7 @@ class ChatPage(QWidget):
         self.view.add("user", text)
 
     def on_result(self, r, auto=True):
-        self.view.add("assistant", r.text, icon=r.icon, ok=r.ok, card=r.card, kind=r.kind, retryable=(not r.ok and r.kind == "error"),
+        self.view.add("assistant", r.extra.get("display_text", r.text), icon=r.icon, ok=r.ok, card=r.card, kind=r.kind, retryable=(not r.ok and r.kind == "error"),
                       provider=r.extra.get("provider"), fallback=r.extra.get("fallback", False), auto=auto)
 
     def on_state(self, s):

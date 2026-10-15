@@ -11,7 +11,7 @@ from PyQt5.QtWidgets import (QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel
 
 from Backend import Config, LLM
 from . import cards, icons, theme
-from .widgets import IconButton
+from .widgets import IconButton, Spinner
 
 
 def rich(text: str) -> str:
@@ -126,8 +126,9 @@ class Typing(QFrame):
         super().__init__()
         lay = QHBoxLayout(self); lay.setContentsMargins(6, 4, 6, 4); lay.setSpacing(10)
         lay.addWidget(Avatar("assistant"), 0, Qt.AlignTop)
+        self.spin = Spinner(17, "accent", auto_hide=False); self.spin.start()          # the loader: turns while Jarvis works
         self.lbl = QLabel("Thinking"); self.lbl.setFont(theme.font(10)); self.lbl.setStyleSheet(f"color:{theme.C['muted']}; background:transparent;")
-        lay.addWidget(self.lbl); lay.addStretch()
+        lay.addSpacing(2); lay.addWidget(self.spin, 0, Qt.AlignVCenter); lay.addWidget(self.lbl, 0, Qt.AlignVCenter); lay.addStretch()
         self._n, self._base = 0, "Thinking"
         self._t = QTimer(self); self._t.timeout.connect(self._tick); self._t.start(380)
 

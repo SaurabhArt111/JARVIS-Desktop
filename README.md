@@ -3,6 +3,42 @@
 Calm light/dark interface, a Siri-style **Dynamic Island**, voice + text control, multi-display window management,
 cloud **and local** AI with automatic fallback. Windows 10/11 is the primary target.
 
+## What's new in this update
+
+**One shared brain instead of three that couldn't see each other.** The command router, the chat AI and the features that actually do things
+now share the same memory (`Backend/Chatbot.py`) and the same live picture of the world (`Backend/Context.py`): what Jarvis can do, your real
+notes / reminders / timers, and the last thing it did. So "what's on my note" is answered from your notes, never invented, and Jarvis can
+no longer claim "I've added a reminder" when nothing was written (a guard replaces such claims with an honest message).
+
+**Notes & reminders** (`Backend/Organizer.py`) - add, list, reschedule, edit, add-to, mark done, cancel. Works with "it / that / again / the last one /
+the one about milk", asks follow-up questions instead of guessing ("What should I remind you about?" - and your next message is the answer),
+and a note that contains a date + time ("meeting tomorrow at 10 am") also becomes a reminder. Nothing is ever deleted: "cancel" only flags a reminder,
+edits keep the old wording in `history`, and `Data/Notes/notes.json` replaces the old text file (your `notes.txt` is imported once, then left alone).
+
+**Smart times** (`Backend/TimeParse.py`) - "5 o'clock", "5 pm", "five thirty", "half past five", "in an hour and a half", "tomorrow at 7", "on 14 october",
+"friday at 6". With no AM/PM the nearest time still ahead is used (4 PM + "5 o'clock" = 5 PM today; 6 PM + "5 o'clock" = tomorrow). Say "today" for a time that
+already passed and Jarvis asks instead of guessing. Alarms ("wake me up at 7") lean AM.
+
+**Open / play where you said** - "open youtube on brave browser", "open github.com in chrome", "open report.pdf in notepad" now use the app you named
+(and say so honestly if it isn't installed) instead of a Google search. "Play ..." first pauses whatever is already playing (browser tab, Spotify, VLC ...)
+or reuses the YouTube tab that's already open, so you don't get a pile of tabs and two songs at once.
+
+**Greeting** - "Good morning, sir." / "You're up late." by the clock when Jarvis starts (plus today's reminders). Settings > General: on/off and spoken/silent.
+Saying "hello", "hey Jarvis" or "good night" gets a time-aware answer too.
+
+**Loaders** - a small spinner shows while Jarvis thinks (chat + Home), while it tests keys, loads models, checks or downloads Ollama models, starts an app,
+and while a desktop shortcut is created.
+
+**App icon** (Customize > App icon) - drawn from the orb designs in your accent colour: Follow my orb, Glass, Reactor, Particles, Aura, Classic (your
+original), or **your own image**. Round or rounded-square, applied instantly to the window, taskbar, tray and title bar. "Create desktop shortcut"
+makes a Jarvis shortcut with the icon (`Data/Icons/app_icon.ico`).
+
+**Bugs fixed along the way** - chat history was sent to Groq with an extra `ts` field, which Groq rejects (HTTP 400), so chat kept falling back;
+reminders could be saved as junk text such as "14 of" or "of ."; a timer could crash after a theme change (`QLabel has been deleted`).
+
+Try: *"remind me to call mom at 5 o'clock"* - *"reschedule it to 6"* - *"make a note dentist tomorrow at 11 am"* - *"what's on my notes"* -
+*"open youtube on brave"* - *"play faded"* (while something else is playing).
+
 ## Quick start
 ```
 python -m venv .venv && .venv\Scripts\activate

@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import (QAbstractButton, QComboBox, QFileDialog, QFrame, QH
 from Backend import Audio, Browsers, Config, DeviceInfo, Health, LLM, TextToSpeech
 from Backend.Config import DATA_DIR, LOG_DIR, log
 from . import icons, theme
-from .widgets import Card, IconButton, Pill, Switch
+from .widgets import Card, IconButton, Pill, Spinner, Switch
 
 VOICES = ["en-GB-RyanNeural", "en-GB-SoniaNeural", "en-US-GuyNeural", "en-US-JennyNeural", "en-US-AriaNeural", "en-IN-PrabhatNeural",
           "en-IN-NeerjaNeural", "en-AU-WilliamNeural", "en-CA-LiamNeural"]
@@ -115,6 +115,7 @@ class SettingsPage(QWidget):
     pullDone = pyqtSignal(bool, str)
     devicesLoaded = pyqtSignal(list)
     modelsLoaded = pyqtSignal(str, list)
+    busy = pyqtSignal(str, bool)          # worker -> UI: show / hide a loader  (keys: groq, cohere, diag, ollama, pull)
 
     def __init__(self, engine, parent=None):
         super().__init__(parent)
@@ -168,6 +169,7 @@ class SettingsPage(QWidget):
         self.pullDone.connect(self._pull_done)
         self.devicesLoaded.connect(self._fill_devices)
         self.modelsLoaded.connect(self._fill_models)
+        self.busy.connect(self._set_busy)
         engine.aiHealth.connect(self.update_health)
         engine.micStateChanged.connect(self._mic_state)
         engine.levelChanged.connect(lambda v: self.meter.setValue(int(min(1, v) * 100)))
@@ -237,6 +239,8 @@ class SettingsPage(QWidget):
         self._add(c, self._text("HotkeyType", "Type hotkey", "Opens the Dynamic Island text box.", ph="ctrl+alt+k", width=180))
         self._add(c, self._text("WeatherCity", "Default weather city", "Used when you just say “what's the weather”. Leave empty to auto-detect.", ph="Auto-detect"))
         self._add(c, self._switch("StartMinimized", "Start in the tray", "Launch quietly without opening this window.", False))
+        self._add(c, self._switch("GreetOnStart", "Greet me when Jarvis starts", "A hello that matches the time of day - “Good morning, sir”, or “You're up late” after midnight - plus a note of today's reminders.", True))
+        self._add(c, self._switch("SpeakGreeting", "Speak the greeting", "Say the greeting out loud. (It stays silent when Jarvis starts in the tray.)", True))
 
         # ---------------- AI
         c = self._card("ai", "AI brain", "cpu")
@@ -252,9 +256,10 @@ class SettingsPage(QWidget):
             test = QPushButton("Test"); test.setProperty("kind", "ghost"); test.setCursor(Qt.PointingHandCursor)
             test.setToolTip(f"Test {label}\nChecks the key, lists the models you can use and sends a tiny test message.")
             test.clicked.connect(lambda _=False, n=name: self._test(n))
-            top.addWidget(pill); top.addWidget(cnt); top.addStretch(); top.addWidget(test)
+            spin = Spinner(16)
+            top.addWidget(pill); top.addWidget(spin); top.addWidget(cnt); top.addStretch(); top.addWidget(test)
             pc.header.insertLayout(2, top)
-            self.provider_ui[name] = {"pill": pill, "count": cnt, "test": test, "result": None}
+            self.provider_ui[name] = {"pill": pill, "count": cnt, "test": test, "result": None, "spin": spin}
             self._add(pc, self._text(f"{label}APIKey", f"{label} API key", helptxt, secret=True), divider=False)
             if name == "groq":
                 mrow = self._combo("ModelName", "Model", "Pick a model your key can use. Press refresh to load the list from Groq.", [Config.get("ModelName") or "openai/gpt-oss-120b"], True)
@@ -270,7 +275,8 @@ class SettingsPage(QWidget):
             pc.body.addWidget(res); self.provider_ui[name]["result"] = res
 
         lc = self._card("ai_local", "Local AI (Ollama)", None)
-        top = QHBoxLayout(); self.ollama_pill = Pill("Checking…", "muted"); top.addWidget(self.ollama_pill); top.addStretch()
+        top = QHBoxLayout(); self.ollama_pill = Pill("Checking…", "muted"); self.ollama_spin = Spinner(16)
+        top.addWidget(self.ollama_pill); top.addWidget(self.ollama_spin); top.addStretch()
         lc.header.insertLayout(2, top)
         info = QHBoxLayout(); self.ollama_txt = QLabel("Runs AI on this computer - private and works offline."); self.ollama_txt.setProperty("role", "muted"); self.ollama_txt.setWordWrap(True)
         info.addWidget(self.ollama_txt, 1)
@@ -298,7 +304,8 @@ class SettingsPage(QWidget):
         self.pull_btn = QPushButton("Download model"); self.pull_btn.setProperty("kind", "primary"); self.pull_btn.setCursor(Qt.PointingHandCursor); self.pull_btn.clicked.connect(self._pull)
         self.pull_btn.setToolTip("Download model\nDownloads the model to this computer (a few GB). Nothing is removed.")
         self.pull_bar = QProgressBar(); self.pull_bar.setFixedHeight(8); self.pull_lbl = QLabel(""); self.pull_lbl.setProperty("role", "muted")
-        pr.addWidget(self.pull_btn); pr.addWidget(self.pull_bar, 1); pr.addWidget(self.pull_lbl)
+        self.pull_spin = Spinner(16)
+        pr.addWidget(self.pull_btn); pr.addWidget(self.pull_spin); pr.addWidget(self.pull_bar, 1); pr.addWidget(self.pull_lbl)
         w3 = QWidget(); w3.setLayout(pr); lc.body.addSpacing(6); lc.body.addWidget(w3)
 
         oc = self._card("ai_other", "Other services", None)
@@ -314,7 +321,8 @@ class SettingsPage(QWidget):
         rst = QPushButton("Reset error counters"); rst.setProperty("kind", "ghost"); rst.setCursor(Qt.PointingHandCursor)
         rst.setToolTip("Reset cooldowns\nForget temporary failures so every AI is tried again right away.")
         rst.clicked.connect(lambda: (Health.reset_cooldown(), [p.reset() for p in LLM.PROVIDERS.values()], self.update_health(Health.snapshot())))
-        dr.addWidget(b); dr.addWidget(rst); dr.addStretch(); w = QWidget(); w.setLayout(dr); dc.body.addWidget(w)
+        self.diag_spin = Spinner(18)
+        dr.addWidget(b); dr.addWidget(rst); dr.addWidget(self.diag_spin); dr.addStretch(); w = QWidget(); w.setLayout(dr); dc.body.addWidget(w)
         self.diag_lbl = QLabel("Tip: the green/red dots above show live status. A provider that keeps failing is paused for a few minutes (cooldown) and the next AI takes over automatically.")
         self.diag_lbl.setProperty("role", "muted"); self.diag_lbl.setWordWrap(True); self.diag_lbl.setFont(theme.font(9.5)); dc.body.addWidget(self.diag_lbl)
 
@@ -487,6 +495,14 @@ class SettingsPage(QWidget):
         self._preview()
 
     # ------------------------------------------------------------ async work
+    def _set_busy(self, key, on):
+        """Show / hide the loader that belongs to `key` (called on the UI thread via the busy signal)."""
+        sp = {"diag": getattr(self, "diag_spin", None), "ollama": getattr(self, "ollama_spin", None), "pull": getattr(self, "pull_spin", None)}.get(key)
+        if sp is None and key in self.provider_ui:
+            sp = self.provider_ui[key].get("spin")
+        if sp is not None:
+            sp.start() if on else sp.stop()
+
     def _async_loads(self):
         self._load_ollama()
         threading.Thread(target=lambda: self.devicesLoaded.emit(Audio.list_input_devices()), daemon=True).start()
@@ -525,12 +541,16 @@ class SettingsPage(QWidget):
     def _load_models(self, provider):
         self.save(quiet=True)
 
+        self.busy.emit(provider, True)
+
         def work():
             try:
                 p = LLM.PROVIDERS[provider]; p.reset()
                 self.modelsLoaded.emit(provider, p.discover(True))
             except LLM.LLMError as e:
                 self.toast.emit("warn", f"{LLM.NAMES[provider]} models", e.user_message)
+            finally:
+                self.busy.emit(provider, False)
         threading.Thread(target=work, daemon=True).start()
 
     def _fill_models(self, provider, models):
@@ -545,7 +565,22 @@ class SettingsPage(QWidget):
     def _test(self, only):
         self.save(quiet=True)
         self.diag_lbl.setText("Testing… (up to 20 seconds)")
-        threading.Thread(target=lambda: self.diagDone.emit(LLM.diagnose(only)), daemon=True).start()
+        keys = [only] if only else ["diag"] + list(self.provider_ui)
+        for k in keys:
+            self.busy.emit(k, True)
+        if only:
+            self.busy.emit("diag", True)
+
+        def work():
+            try:
+                rows = LLM.diagnose(only)
+            except Exception as e:
+                log.exception("diagnostics failed")
+                rows = [{"provider": only or "", "label": "Check", "configured": True, "ok": False, "detail": f"The check itself failed: {e}", "models": [], "ms": 0}]
+            self.diagDone.emit(rows)
+            for k in set(keys + ["diag"]):
+                self.busy.emit(k, False)
+        threading.Thread(target=work, daemon=True).start()
 
     def _show_diag(self, rows):
         lines = []
@@ -579,11 +614,16 @@ class SettingsPage(QWidget):
             ui["count"].setText(f"{h['ok']} ok  ·  {h['fail']} failed" + (f"  ·  {h['fallbacks']} backup answers" if h["fallbacks"] else ""))
 
     def _load_ollama(self):
+        self.busy.emit("ollama", True)
+
         def work():
-            p = LLM.PROVIDERS["ollama"]
-            import shutil
-            running = p.running(True)
-            self.ollamaInfo.emit({"running": running, "installed": bool(shutil.which("ollama")) or running, "models": p.discover(True) if running else []})
+            try:
+                p = LLM.PROVIDERS["ollama"]
+                import shutil
+                running = p.running(True)
+                self.ollamaInfo.emit({"running": running, "installed": bool(shutil.which("ollama")) or running, "models": p.discover(True) if running else []})
+            finally:
+                self.busy.emit("ollama", False)
         threading.Thread(target=work, daemon=True).start()
 
     def _show_ollama(self, d):
@@ -601,6 +641,8 @@ class SettingsPage(QWidget):
 
     def _ollama_start(self):
         self.ollama_pill.set("Starting…", "warn")
+        self.busy.emit("ollama", True)
+
         def work():
             ok, msg = LLM.ollama_start()
             self.toast.emit("success" if ok else "warn", "Ollama", msg); self._load_ollama()
@@ -611,6 +653,8 @@ class SettingsPage(QWidget):
         if not model:
             return
         self.pull_btn.setEnabled(False); self.pull_lbl.setText("Starting…"); self.pull_bar.setValue(0)
+        self.busy.emit("pull", True)
+
         def work():
             if not LLM.PROVIDERS["ollama"].running(True):
                 ok, msg = LLM.ollama_start()
@@ -621,7 +665,7 @@ class SettingsPage(QWidget):
         threading.Thread(target=work, daemon=True).start()
 
     def _pull_done(self, ok, msg):
-        self.pull_btn.setEnabled(True); self.pull_lbl.setText(msg[:60])
+        self.pull_btn.setEnabled(True); self.pull_lbl.setText(msg[:60]); self.busy.emit("pull", False)
         self.toast.emit("success" if ok else "error", "Local AI", msg)
         if ok:
             self.pull_bar.setValue(100); self._load_ollama()

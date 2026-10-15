@@ -437,11 +437,8 @@ class ParticleOrb(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
         stage = QRectF(self.rect()).adjusted(2, 2, -2, -2)
-        if theme.dark:                                  # dark app: the dots float straight on the page, no backdrop box
-            p.setClipRect(self.rect())
-        else:                                           # light app: white dots need a dark glass card to be seen
-            p.setBrush(QColor("#05060800")); p.setPen(QPen(col("border"), 1)); p.drawRoundedRect(stage, 24, 24)
-            p.setClipRect(stage.toRect())
+        p.setBrush(QColor("#050608")); p.setPen(QPen(col("border"), 1)); p.drawRoundedRect(stage, 24, 24)
+        p.setClipRect(stage.toRect())
         cx, cy = w / 2, h / 2 - (8 if self.state == "thinking" else 0)
         R = min(w, h) * 0.30 * (1 + 0.1 * self._amp)
         base = QColor(theme.C["err"] if self.state == "error" else theme.C["accent"])
@@ -628,6 +625,51 @@ class StatusDot(QWidget):
         c = col(self.key)
         p.setBrush(QColor(c.red(), c.green(), c.blue(), 55)); p.setPen(Qt.NoPen); p.drawEllipse(0, 0, 10, 10)
         p.setBrush(c); p.drawEllipse(2, 2, 6, 6)
+
+
+class Spinner(QWidget):
+    """Small rotating-arc loader. `start()` shows and animates it, `stop()` hides it again (the timer only runs while it is
+    visible, so an idle spinner costs nothing).  Use `busy(spinner, widget)` for the common "disable a button while it works" case."""
+
+    def __init__(self, size=18, colorkey="accent", pal=None, parent=None, auto_hide=True, width=2.4):
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.colorkey, self.pal, self.auto_hide, self.pen_w = colorkey, pal, auto_hide, width
+        self._a = 0
+        self._t = QTimer(self); self._t.setInterval(30); self._t.timeout.connect(self._tick)
+        if auto_hide:
+            self.hide()
+
+    def start(self):
+        if not self._t.isActive():
+            self._t.start()
+        if self.auto_hide:
+            self.show()
+
+    def stop(self):
+        self._t.stop()
+        if self.auto_hide:
+            self.hide()
+
+    def running(self):
+        return self._t.isActive()
+
+    def _tick(self):
+        self._a = (self._a + 12) % 360
+        if self.isVisible():
+            self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        c = col(self.colorkey, pal=self.pal)
+        m = self.pen_w / 2 + 1
+        r = QRectF(self.rect()).adjusted(m, m, -m, -m)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), 55), self.pen_w))
+        p.drawEllipse(r)
+        p.setPen(QPen(c, self.pen_w, Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(r, int(-self._a * 16), 100 * 16)
 
 
 class Pill(QFrame):

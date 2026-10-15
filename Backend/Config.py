@@ -65,6 +65,12 @@ DEFAULTS = {
     "FontSize": "Medium",
     "WeatherCity": "",
     "StartMinimized": "Off",
+    "GreetOnStart": "On",           # a time-of-day hello when Jarvis starts ("Good morning, sir")
+    "SpeakGreeting": "On",          # ... spoken out loud (never when started hidden in the tray)
+    "AppIcon": "Orb",               # Orb (follows the Home orb) | Glass | Reactor | Particles | Aura | Custom
+    "AppIconFile": "",              # the picture used by the Custom icon (stored in Data/Icons)
+    "AppIconShape": "Square",       # Round | Square (rounded corners)
+    "AppIconFollowAccent": "On",    # tint the icon with the accent colour
 }
 
 _logger = None

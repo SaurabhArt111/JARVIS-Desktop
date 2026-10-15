@@ -1,0 +1,81 @@
+# -*- coding: utf-8 -*-
+"""The shared picture of the world that EVERY AI call receives.
+
+Before this existed, Jarvis was really three things that could not see each other: the router (decides what you meant),
+the chat AI (talks) and the executors (do things).  The chat AI did not know notes or reminders existed, so it either said
+"I don't have any reminders" or - worse - invented a list of notes and claimed to have saved things.
+
+Now the router AND the chat AI are both given:
+  * CAPABILITIES - what Jarvis really can do (and what it can not),
+  * STATE        - the real time, reminders, notes, timers, and the last thing Jarvis did,
+  * RULES        - never describe state that is not listed, never claim an action that did not happen.
+"""
+import datetime as dt
+import re
+
+from Backend import Notes, TimeParse as TP
+
+CAPABILITIES = """What this assistant (Jarvis) can really do - all of it is done by built-in features, not by you:
+- Notes: save, read, edit, add to, and turn into reminders ("make a note ...", "what's on my notes").
+- Reminders & alarms: add, list, reschedule, edit, mark done, cancel ("remind me to ... at 5 pm", "reschedule it to 6").
+- Timers, volume, brightness, mute, media keys, screenshots, lock/sleep, weather, calculator, jokes.
+- Open apps, files and websites (also "open youtube on brave", "open report.pdf in notepad"); close apps; window and multi-display control.
+- Play music/video (pauses whatever is already playing), web search, YouTube search, write content, generate images, WhatsApp/Telegram messages.
+- It can NOT delete anything (files, notes, reminders, history) - that is switched off on purpose."""
+
+RULES = """Rules for answering:
+- The STATE section is the truth. If the user asks about their notes, reminders or timers, answer ONLY from it. If it says none, say there are none. Never invent items.
+- You can not change notes or reminders from inside a chat reply. Never say you added, saved, set, moved or rescheduled something. If the user wants that, tell them the short phrase to say, e.g. "remind me to call mom at 5 pm" or "make a note buy milk".
+- Notes and reminders DO exist in this assistant. Never say you don't know about them."""
+
+
+def _rem_line(r, now):
+    return f"{r['text']} ({TP.nice(dt.datetime.fromisoformat(r['when']), now)})"
+
+
+def state_block(scheduler=None, dialog=None, now=None) -> str:
+    now = now or dt.datetime.now()
+    lines = [f"Now: {now.strftime('%A %d %B %Y, %I:%M %p').replace(' 0', ' ')}."]
+    try:
+        if scheduler is not None:
+            up = scheduler.upcoming()[:6]
+            lines.append("Upcoming reminders: " + ("; ".join(f"{i + 1}) {_rem_line(r, now)}" for i, r in enumerate(up)) if up else "none") + ".")
+            done = scheduler.recent_done(3)
+            if done:
+                lines.append("Recently finished reminders: " + "; ".join(r["text"] for r in done) + ".")
+            tm = scheduler.active_timers()
+            if tm:
+                import time
+                lines.append("Running timers: " + "; ".join(f"{t['label']} ({max(0, int(t['ends'] - time.time())) // 60} min left)" for t in tm[:3]) + ".")
+        notes = Notes.latest(5)
+        total = len(Notes.all_notes())
+        lines.append(f"Notes ({total} total), newest first: " + ("; ".join(f"{i + 1}) {n['text'][:90]}" for i, n in enumerate(notes)) if notes else "none") + ".")
+    except Exception:
+        pass
+    if dialog is not None:
+        if dialog.last_action:
+            lines.append(f"Last thing Jarvis did: {dialog.last_action}.")
+        waiting = dialog.waiting()
+        if waiting:
+            lines.append(f"Jarvis just asked the user a question ({waiting}) and is waiting for the answer.")
+    return "\n".join(lines)
+
+
+def block(scheduler=None, dialog=None) -> str:
+    return f"{CAPABILITIES}\n\nSTATE (live, real data):\n{state_block(scheduler, dialog)}\n\n{RULES}"
+
+
+# ------------------------------------------------------------------- honesty check on chat answers
+_CLAIM = re.compile(
+    r"\b(?:i(?:'ve| have| had|'ll| will)?\s+(?:just\s+|now\s+|already\s+)?(?:added|created|set|scheduled|rescheduled|updated|saved|noted|moved|changed|edited|marked|cancell?ed|booked)\b[^.\n]{0,80}\b(?:reminders?|notes?|alarms?|timers?|schedule)\b"
+    r"|(?:reminders?|notes?|alarms?)\b[^.\n]{0,40}\b(?:has been|have been|is now|was|were)\s+(?:added|set|created|saved|updated|rescheduled|moved|scheduled))", re.I)
+
+
+def claims_action(answer: str) -> bool:
+    """True when a chat answer says it changed a note / reminder (the chat AI cannot do that, so the claim would be false)."""
+    return bool(_CLAIM.search(answer or ""))
+
+
+HONEST_FALLBACK = ("I haven't added or changed anything - I can't do that from a chat answer. "
+                   "For a reminder say 'remind me to ... at 5 pm'; for a note say 'make a note ...'; "
+                   "to change one say 'reschedule it to 6 pm' or 'edit my last note to ...'.")

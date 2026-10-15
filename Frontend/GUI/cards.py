@@ -541,7 +541,7 @@ def build(card: dict, parent=None, pal=None, auto=True) -> QWidget:
     w = QWidget(parent)
     w.setStyleSheet("background: transparent;")
     lay = None
-    if t not in ("windows", "stats", "device"):          # list cards own a vertical layout instead (one layout per widget!)
+    if t not in ("windows", "stats", "device", "items"):          # list cards own a vertical layout instead (one layout per widget!)
         lay = QHBoxLayout(w); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(12)
 
     if t == "timer":
@@ -579,6 +579,19 @@ def build(card: dict, parent=None, pal=None, auto=True) -> QWidget:
             row.addWidget(_label(f"{it['process'].title()}  ·  {it['title'][:34]}", pal, 9.5), 1)
             row.addWidget(_label(f"D{it['display']}", pal, 9, True, "accent"))
             v.addLayout(row)
+        return w
+    elif t == "items":                                   # notes / reminders: one row per item
+        v = QVBoxLayout(w); v.setSpacing(7)
+        if card.get("title"):
+            v.addWidget(_label(card["title"], pal, 9, True, "muted"))
+        for it in card.get("items", [])[:6]:
+            row = QHBoxLayout(); row.setSpacing(10)
+            row.addWidget(_icon_label(card.get("icon", "list"), "accent", pal, 15), 0, Qt.AlignTop)
+            col_ = QVBoxLayout(); col_.setSpacing(0)
+            col_.addWidget(_label(it.get("text", ""), pal, 10.5, True, wrap=True))
+            if it.get("sub"):
+                col_.addWidget(_label(it["sub"], pal, 9, False, "muted", wrap=True))
+            row.addLayout(col_, 1); v.addLayout(row)
         return w
     elif t == "displays":
         lay.addWidget(_DisplayMap(card["items"], pal)); lay.addStretch()
@@ -642,7 +655,11 @@ def build(card: dict, parent=None, pal=None, auto=True) -> QWidget:
             v.addLayout(row)
         return w
     else:  # info
-        lay.addWidget(_icon_label(card.get("icon", "check-circle"), "accent", pal, 26))
+        if card.get("icon") == "loader":                 # "Starting Spotify..." -> a real spinner, not a static picture
+            from .widgets import Spinner
+            sp = Spinner(26, "accent", pal, auto_hide=False); sp.start(); lay.addWidget(sp)
+        else:
+            lay.addWidget(_icon_label(card.get("icon", "check-circle"), "accent", pal, 26))
         col_ = QVBoxLayout(); col_.setSpacing(1)
         col_.addWidget(_label(card.get("title", ""), pal, 12, True, wrap=True))
         if card.get("subtitle"):

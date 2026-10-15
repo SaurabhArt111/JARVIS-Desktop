@@ -11,8 +11,9 @@ import sys
 import threading
 import urllib.parse
 import webbrowser
+from pathlib import Path
 
-from Backend import Apps, Browsers, Config, LLM, WindowControl as WC
+from Backend import Apps, Browsers, Config, LLM, Media, WindowControl as WC
 from Backend.Config import CONTENT_DIR, log
 from Backend.Result import Result
 
@@ -26,7 +27,15 @@ SITES = {
     "maps": "https://maps.google.com", "google maps": "https://maps.google.com", "chatgpt": "https://chatgpt.com",
     "whatsapp web": "https://web.whatsapp.com", "drive": "https://drive.google.com", "google drive": "https://drive.google.com",
     "stackoverflow": "https://stackoverflow.com", "wikipedia": "https://www.wikipedia.org",
+    "whatsapp": "https://web.whatsapp.com", "spotify": "https://open.spotify.com", "youtube music": "https://music.youtube.com",
+    "outlook": "https://outlook.live.com", "bing": "https://www.bing.com", "duckduckgo": "https://duckduckgo.com",
+    "flipkart": "https://www.flipkart.com", "hotstar": "https://www.hotstar.com", "prime video": "https://www.primevideo.com",
+    "telegram": "https://web.telegram.org", "pinterest": "https://www.pinterest.com", "quora": "https://www.quora.com",
+    "translate": "https://translate.google.com", "google translate": "https://translate.google.com", "calendar": "https://calendar.google.com",
+    "google calendar": "https://calendar.google.com", "docs": "https://docs.google.com", "google docs": "https://docs.google.com",
+    "sheets": "https://sheets.google.com", "google sheets": "https://sheets.google.com", "photos": "https://photos.google.com",
 }
+_TLD = r"(?:com|in|org|net|io|dev|ai|co|app|edu|gov|me|tv|xyz|info)"
 
 
 def _clean_app(name: str) -> str:
@@ -55,10 +64,170 @@ _SYSTEM_APPS = {
 }
 
 
+# ------------------------------------------------------------------ "open <thing> in <app>"
+_WITH = re.compile(r"^(?P<target>.+?)\s+(?:on|in|with|using|via|inside|through|into)\s+(?:the\s+|my\s+|a\s+)?(?P<app>.+)$", re.I)
+_FILE_EXT = re.compile(r"\.[A-Za-z0-9]{1,5}$")
+
+
+def _site_url(target: str):
+    """A website the user named -> URL, else None. Handles 'youtube', 'github.com', 'https://...'."""
+    t = _clean_app(target)
+    if re.match(r"^https?://", target.strip(), re.I):
+        return target.strip()
+    if t in SITES:
+        return SITES[t]
+    if re.match(rf"^[\w-]+(\.[\w-]+)*\.{_TLD}(/\S*)?$", t):
+        return "https://" + t
+    return None
+
+
+def _looks_like_file(target: str) -> bool:
+    t = target.strip().strip('"')
+    if re.match(r"^[A-Za-z]:[\\/]", t) or t.startswith(("\\\\", "~", "/")):
+        return True
+    return bool(_FILE_EXT.search(t)) and not re.search(rf"\.{_TLD}(/|$)", t, re.I)
+
+
+def find_file(name: str):
+    """Locate a file the user named: a full path, or a file name in Desktop / Documents / Downloads / Pictures / Music / Videos
+    (two folders deep). Read-only."""
+    raw = name.strip().strip('"').strip("'")
+    p = Path(os.path.expandvars(os.path.expanduser(raw)))
+    try:
+        if p.is_absolute() and p.exists():
+            return p
+    except OSError:
+        pass
+    want = p.name.lower()
+    if not want:
+        return None
+    has_ext = bool(p.suffix)
+    roots = [Path.home() / d for d in ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")] + [Path.cwd()]
+    seen = 0
+    for pass_no in (1, 2):                                   # 1) exact name   2) name contained in a file name
+        for root in roots:
+            if not root.exists():
+                continue
+            base_depth = len(root.parts)
+            for dirpath, dirs, files in os.walk(root):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                if len(Path(dirpath).parts) - base_depth >= 2:
+                    dirs[:] = []
+                for f in files:
+                    seen += 1
+                    fl = f.lower()
+                    if pass_no == 1 and (fl == want or (not has_ext and Path(f).stem.lower() == want)):
+                        return Path(dirpath) / f
+                    if pass_no == 2 and has_ext is False and len(want) >= 4 and want in fl:
+                        return Path(dirpath) / f
+                if seen > 40000:
+                    return None
+        if has_ext:
+            break
+    return None
+
+
+def _exe_of(entry) -> str:
+    """The .exe behind an installed-app entry (Start-Menu shortcuts are resolved)."""
+    t = entry.get("target", "")
+    if entry.get("kind") != "file":
+        return ""
+    if t.lower().endswith(".exe"):
+        return t
+    if t.lower().endswith(".lnk") and IS_WIN:
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-Command", "(New-Object -ComObject WScript.Shell).CreateShortcut($args[0]).TargetPath", t],
+                               capture_output=True, text=True, timeout=10, creationflags=0x08000000)
+            exe = r.stdout.strip()
+            return exe if exe.lower().endswith(".exe") and os.path.exists(exe) else ""
+        except Exception as e:
+            log.info("could not resolve shortcut %s: %s", t, e)
+    return ""
+
+
+def resolve_app_name(name: str):
+    """What did the user mean by this application? -> ("browser", dict) | ("app", entry) | ("system", exe) | (None, None)"""
+    b = Browsers.resolve(name)
+    if b:
+        return "browser", b
+    key = _clean_app(name)
+    if IS_WIN and key in _SYSTEM_APPS and _SYSTEM_APPS[key].endswith(".exe"):
+        return "system", _SYSTEM_APPS[key]
+    entry, score = Apps.resolve(key)
+    if entry and score >= 0.8:
+        return "app", entry
+    return None, None
+
+
+def split_with(text: str):
+    """'youtube on brave browser' -> ('youtube', 'brave browser') ONLY when the part after on/in/with really is an app or browser."""
+    m = _WITH.match(text.strip())
+    if not m:
+        return None
+    kind, found = resolve_app_name(m.group("app"))
+    if not kind:
+        return None
+    return m.group("target").strip(), m.group("app").strip(), kind, found
+
+
+def open_with(target: str, app_name: str, kind: str, found) -> Result:
+    """Open a website / file in the application the user NAMED (never silently in the default one)."""
+    target_clean = target.strip().strip('"')
+    if kind == "browser":
+        if found.get("missing"):
+            have = ", ".join(b["name"] for b in Browsers.list_browsers()) or "none found"
+            return Result.error(f"{found['name']} doesn't seem to be installed on this PC. Browsers I can see: {have}.", icon="globe")
+        bid = None if found.get("use_default") else found["id"]
+        bname = "your default browser" if found.get("use_default") else found["name"]
+        url, what = _site_url(target_clean), target_clean
+        if url is None and _looks_like_file(target_clean):
+            f = find_file(target_clean)
+            if not f:
+                return Result.error(f"I couldn't find a file called {target_clean} in Desktop, Documents or Downloads. Say the full path and I'll open it.", icon="file")
+            url, what = f.resolve().as_uri(), f.name
+        if url is None:                                       # not a known site: search it - IN THE BROWSER THE USER CHOSE
+            url = "https://www.google.com/search?q=" + urllib.parse.quote(target_clean)
+            ok, msg = Browsers.open_url(url, bid)
+            return Result(f"I didn't recognise '{target_clean}' as a website, so I searched Google for it in {bname}." if ok else msg, ok=ok, icon="search",
+                          card={"type": "info", "title": f"Google: {target_clean}", "subtitle": msg, "icon": "search"})
+        ok, msg = Browsers.open_url(url, bid)
+        shown = what if (_looks_like_file(what) or "." in what) else what.title()
+        return Result(f"Opening {shown} in {bname}." if ok else msg, ok=ok, icon="globe",
+                      card={"type": "info", "title": shown, "subtitle": msg, "icon": "globe"})
+    # a normal application: it needs a file to open
+    if _site_url(target_clean) and not _looks_like_file(target_clean):
+        return Result.error(f"{app_name.title()} isn't a web browser, so it can't open {target_clean}. Say 'open {target_clean} in Chrome', for example.", icon="alert-triangle")
+    f = find_file(target_clean)
+    if not f:
+        return Result.error(f"I couldn't find a file called {target_clean} in Desktop, Documents or Downloads. Say the full path and I'll open it in {app_name.title()}.", icon="file")
+    exe = found if kind == "system" else _exe_of(found)
+    shown = app_name.title() if kind == "system" else found["name"]
+    if not exe:
+        os.startfile(str(f)) if IS_WIN else None
+        return Result(f"I can't hand a file to {shown} directly (it's a Store app), so I opened {f.name} with its default app instead.", icon="file",
+                      card={"type": "info", "title": f.name, "subtitle": "Opened with the default app", "icon": "file"})
+    try:
+        subprocess.Popen([exe, str(f)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:
+        return Result.error(f"{shown} wouldn't open {f.name}: {e}", icon="alert-triangle")
+    return Result(f"Opening {f.name} in {shown}.", icon="external-link", card={"type": "info", "title": f.name, "subtitle": f"in {shown}", "icon": "external-link"})
+
+
 def open_app(name: str) -> Result:
+    sw = split_with(name)                                # "youtube on brave browser" / "report.pdf in notepad"
+    if sw:
+        return open_with(*sw)
     app = _clean_app(name)
     if not app:
         return Result.error("Which app should I open?")
+    if _looks_like_file(name):                           # "open resume.pdf" -> that file, in its default app
+        f = find_file(name)
+        if f:
+            try:
+                os.startfile(str(f)) if IS_WIN else subprocess.Popen(["xdg-open", str(f)])
+                return Result(f"Opening {f.name}.", icon="file", card={"type": "info", "title": f.name, "subtitle": str(f.parent), "icon": "file"})
+            except Exception as e:
+                return Result.error(f"I couldn't open {f.name}: {e}", icon="file")
     # 1) already running? bring it to the front (works across displays)
     if IS_WIN:
         w = WC.find_window(app)
@@ -125,17 +294,90 @@ def youtube_search(topic: str) -> Result:
                   f"Searching YouTube for {topic}.", "youtube", "YouTube search")
 
 
-def play(query: str) -> Result:
-    query = re.sub(r"\b(on youtube|on spotify)\b", "", query).strip()
-    url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(query)
+_PLAY_WHERE = re.compile(r"^(?P<q>.+)\s+(?:on|in|using|with|via|through)\s+(?:the\s+|my\s+)?(?P<where>[\w.+-]+(?: (?:gx|browser|music))?)\s*$", re.I)
+_EXE_BASE = {"edge": "msedge", "operagx": "opera"}
+
+
+def _first_video(query: str):
+    """URL of the first YouTube result for `query` (no browser needed), or None."""
+    try:
+        import requests
+        r = requests.get("https://www.youtube.com/results", params={"search_query": query}, timeout=6,
+                         headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "en"})
+        m = re.search(r'"videoId":"([\w-]{11})"', r.text)
+        if m:
+            return "https://www.youtube.com/watch?v=" + m.group(1)
+    except Exception as e:
+        log.info("YouTube lookup failed: %s", e)
     try:
         import pywhatkit
-        direct = pywhatkit.playonyt(query, open_video=False)       # resolves the first matching video, no browser yet
+        direct = pywhatkit.playonyt(query, open_video=False)
         if isinstance(direct, str) and direct.startswith("http"):
-            url = direct
+            return direct
     except Exception as e:
-        log.info("could not resolve a video for %r: %s", query, e)
-    return browse(f"Play: {query}", url, f"Playing {query}.", "play-circle", "YouTube")
+        log.info("pywhatkit lookup failed: %s", e)
+    return None
+
+
+def play(query: str) -> Result:
+    """Play a song / video.  'play faded', 'play faded on youtube', 'play faded on brave', 'play faded on spotify'.
+    Whatever is already playing is paused first (or its YouTube tab is reused), so two things never play at once."""
+    query = (query or "").strip()
+    browser, spotify = None, False
+    for _ in range(2):                                            # "... on youtube on brave"
+        m = _PLAY_WHERE.match(query)
+        if not m:
+            break
+        w = m.group("where").strip().lower()
+        if w in ("youtube", "you tube", "yt", "youtube music"):
+            query = m.group("q").strip()
+        elif w == "spotify":
+            query, spotify = m.group("q").strip(), True
+        else:
+            kind, found = resolve_app_name(w)
+            if kind != "browser":
+                break
+            if found.get("missing"):
+                have = ", ".join(b["name"] for b in Browsers.list_browsers()) or "none found"
+                return Result.error(f"{found['name']} doesn't seem to be installed on this PC. Browsers I can see: {have}.", icon="globe")
+            browser, query = found, m.group("q").strip()
+    query = re.sub(r"^(?:the\s+)?(?:song|music|video|track)\s+", "", query, flags=re.I).strip()
+    if not query:
+        return Result.error("What should I play?", icon="play-circle")
+
+    note = ""
+    if spotify:
+        entry, _ = Apps.resolve("spotify")
+        if entry:
+            try:
+                os.startfile("spotify:search:" + urllib.parse.quote(query)) if IS_WIN else None
+                return Result(f"I opened Spotify's search for {query}. Spotify doesn't let me press play for you, so tap the first result.", icon="music",
+                              card={"type": "info", "title": f"Spotify: {query}", "subtitle": "Search opened", "icon": "music"})
+            except Exception as e:
+                log.info("spotify search failed: %s", e)
+        note = " Spotify isn't installed, so I used YouTube."
+
+    url = _first_video(query) or "https://www.youtube.com/results?search_query=" + urllib.parse.quote(query)
+    bid = (browser or {}).get("id") if browser and not browser.get("use_default") else None
+    exe_base = _EXE_BASE.get(bid, bid) if bid and not str(bid).startswith("custom:") else ""
+
+    if IS_WIN and url.startswith("https://www.youtube.com/watch"):
+        win = Media.youtube_window(exe_base or "")          # a YouTube tab is already open and in front: play in THAT tab
+        if win and Media.navigate(win, url):
+            return Result(f"Playing {query} in the YouTube tab that was already open. I didn't open a new one.", icon="play-circle",
+                          card={"type": "info", "title": f"Play: {query}", "subtitle": f"in {Media.pretty(win.process)}", "icon": "play-circle"})
+    if IS_WIN:
+        paused, names = Media.pause_playing()
+        if paused:
+            note += " I paused " + " and ".join(sorted({Media.pretty(n) for n in names})) + " first."
+        elif names:
+            note += " " + " and ".join(sorted({Media.pretty(n) for n in names})) + " is still making sound - I couldn't pause it, so you may want to."
+
+    if bid or (browser and browser.get("use_default")) or Config.get("BrowserMode", "countdown").lower() == "direct":
+        ok, msg = Browsers.open_url(url, bid or (Config.get("PreferredBrowser") or None))
+        return Result((f"Playing {query}." if ok else msg) + note, ok=ok, icon="play-circle",
+                      card={"type": "info", "title": f"Play: {query}", "subtitle": msg, "icon": "play-circle"})
+    return browse(f"Play: {query}", url, f"Playing {query}.{note}", "play-circle", "YouTube")
 
 
 # ------------------------------------------------------------------ content

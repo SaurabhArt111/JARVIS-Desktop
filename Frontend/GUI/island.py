@@ -335,7 +335,7 @@ class DynamicIsland(QWidget):
                 top.addWidget(x)
             v.addLayout(top)
             cw = cards.build(card, pal=self._pal(), auto=True) if card else None
-            if not compact and not (card and card.get('type') == 'browse' and result.kind == 'action'):
+            if not compact and not (card and card.get('type') in ('items',)) and not (card and card.get('type') == 'browse' and result.kind == 'action'):
                 body = QLabel(result.text); body.setWordWrap(True); body.setFont(theme.font(11)); body.setStyleSheet(f"color:{self._pal()['text']};")
                 body.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 v.addWidget(body)

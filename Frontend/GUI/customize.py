@@ -1,20 +1,24 @@
 # -*- coding: utf-8 -*-
-"""Customize page: pick the Home orb (with live previews you can put into any state) and the Dynamic Island look.
+"""Customize page: pick the Home orb (with live previews you can put into any state), the app icon, and the Dynamic Island look.
 
 Choices apply instantly and are saved to .env straight away - no Save button needed.
 """
 import math
+import os
+import subprocess
+import sys
+import threading
 
 from PyQt5.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPen
-from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+from PyQt5.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from Backend import Config
-from . import theme
+from . import appicon, icons, theme
 from .flow import FlowLayout
 from .glass import GlassOrb
 from .settings import Segmented
-from .widgets import AuraOrb, Card, ParticleOrb, ReactorOrb
+from .widgets import AuraOrb, Card, ParticleOrb, ReactorOrb, Spinner
 
 ORBS = [
     ("Glass", "Glass", "A crystal orb with a flowing band of light. It follows your voice and stretches into a ribbon.", GlassOrb),
@@ -74,6 +78,58 @@ class OrbTile(QFrame):
             p.drawPolyline(QPointF(x + 6, y + 11.5), QPointF(x + 10, y + 15.5), QPointF(x + 16.5, y + 7.5))
 
 
+ICON_INFO = {
+    "Orb": ("Follow my orb", "Uses whichever orb you picked for the Home page."),
+    "Glass": ("Glass", "A crystal orb with a ribbon of light."),
+    "Reactor": ("Reactor", "Arc-reactor rings and ticks."),
+    "Particles": ("Particles", "A sphere of glowing dots."),
+    "Aura": ("Aura", "A soft, calm glow."),
+    "Classic": ("Classic", "The original Jarvis icon."),
+    "Custom": ("My own image", "Use any picture. It is cropped to a square."),
+}
+
+
+class IconTile(QFrame):
+    picked = pyqtSignal(str)
+
+    def __init__(self, key, selected):
+        super().__init__()
+        self.key, self.selected = key, selected
+        title, desc = ICON_INFO[key]
+        self.setFixedSize(132, 150)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(f"{title}\n{desc}\nClick to use it as the Jarvis app icon (window, taskbar and tray).")
+        lay = QVBoxLayout(self); lay.setContentsMargins(10, 12, 10, 10); lay.setSpacing(6)
+        self.pic = QLabel(); self.pic.setFixedSize(84, 84); self.pic.setAlignment(Qt.AlignCenter); self.pic.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.t = QLabel(title); self.t.setFont(theme.font(10, True)); self.t.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.pic, 0, Qt.AlignHCenter); lay.addWidget(self.t)
+        self.reload()
+
+    def reload(self):
+        has_custom = appicon.custom_path().is_file()
+        if self.key == "Custom" and not has_custom:               # nothing chosen yet: an invitation, not a fake preview
+            self.pic.setPixmap(icons.pixmap("image", theme.C["muted"], 38))
+        else:
+            self.pic.setPixmap(appicon.pixmap(84, self.key))
+        self.restyle()
+
+    def set_selected(self, on):
+        self.selected = on
+        self.restyle()
+
+    def restyle(self):
+        C = theme.C
+        self.setObjectName("icontile")
+        self.setStyleSheet(f"QFrame#icontile{{background:{C['panel']}; border:{2 if self.selected else 1}px solid {C['accent'] if self.selected else C['border']}; border-radius:16px;}}"
+                           f"QFrame#icontile:hover{{border-color:{C['accent']};}} QLabel{{background:transparent; border:none;}}")
+        self.t.setStyleSheet(f"color:{C['accent'] if self.selected else C['text']}; background:transparent;")
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.pos()):
+            self.picked.emit(self.key)
+        super().mouseReleaseEvent(e)
+
+
 class IslandPreview(QWidget):
     """A small mock of the island's "Listening" pill, drawn with the same palette the real island will use."""
 
@@ -117,6 +173,8 @@ class IslandPreview(QWidget):
 class CustomizePage(QWidget):
     orbChosen = pyqtSignal(str)
     islandLookChanged = pyqtSignal()
+    iconChanged = pyqtSignal()                  # the app icon changed: window, taskbar, tray and title bar must update
+    _shortcutDone = pyqtSignal(bool, str)
     goSettings = pyqtSignal(str)
 
     def __init__(self, engine=None):
@@ -149,6 +207,59 @@ class CustomizePage(QWidget):
             fl.addWidget(t); self.tiles.append(t)
         card.body.addWidget(host)
         col.addWidget(card)
+
+        # ------------------------------------------------ App icon
+        ac = Card("App icon", "image")
+        top = QHBoxLayout(); top.setSpacing(16)
+        self.big = QLabel(); self.big.setFixedSize(104, 104); self.big.setStyleSheet("background:transparent;")
+        top.addWidget(self.big)
+        side = QVBoxLayout(); side.setSpacing(4)
+        sl = QLabel("The icon on the window, taskbar, system tray and desktop shortcut. It follows your orb and accent colour, "
+                    "or use your own picture."); sl.setWordWrap(True); sl.setProperty("role", "muted")
+        pr = QHBoxLayout(); pr.setSpacing(12)
+        self.p32, self.p16 = QLabel(), QLabel()
+        for lab, cap in ((self.p32, "Taskbar"), (self.p16, "Tray")):
+            lab.setStyleSheet("background:transparent;")
+            cc = QVBoxLayout(); cc.setSpacing(2); cc.addWidget(lab, 0, Qt.AlignHCenter)
+            cl = QLabel(cap); cl.setProperty("role", "muted"); cl.setFont(theme.font(8.5)); cl.setAlignment(Qt.AlignCenter); cc.addWidget(cl)
+            pr.addLayout(cc)
+        pr.addStretch(1)
+        side.addWidget(sl); side.addLayout(pr)
+        top.addLayout(side, 1)
+        ac.body.addLayout(top)
+        ihost = QWidget(); ifl = FlowLayout(ihost, 0, 12); ihost.setLayout(ifl)
+        cur_icon = Config.get("AppIcon", "Orb") if Config.get("AppIcon", "Orb") in appicon.STYLES else "Orb"
+        self.icon_tiles = []
+        for key in appicon.STYLES:
+            t = IconTile(key, key == cur_icon); t.picked.connect(self._icon_pick)
+            ifl.addWidget(t); self.icon_tiles.append(t)
+        ac.body.addWidget(ihost)
+        opts = QHBoxLayout(); opts.setSpacing(14)
+        lab1 = QLabel("Shape"); lab1.setProperty("role", "muted")
+        self.shape_seg = Segmented(appicon.SHAPES, Config.get("AppIconShape", "Square") if Config.get("AppIconShape", "Square") in appicon.SHAPES else "Square")
+        self.shape_seg.changed.connect(self._icon_shape)
+        lab2 = QLabel("Colour"); lab2.setProperty("role", "muted")
+        self.colour_seg = Segmented(["Follow accent", "Fixed blue"], "Follow accent" if Config.flag("AppIconFollowAccent", True) else "Fixed blue")
+        self.colour_seg.changed.connect(self._icon_colour)
+        for w in (lab1, self.shape_seg, lab2, self.colour_seg):
+            opts.addWidget(w)
+        opts.addStretch(1)
+        ac.body.addLayout(opts)
+        btns = QHBoxLayout(); btns.setSpacing(8)
+        self.icon_msg = QLabel(""); self.icon_msg.setProperty("role", "muted"); self.icon_msg.setFont(theme.font(9)); self.icon_msg.setWordWrap(True)
+        self.sc_spin = Spinner(16)
+        for text, tip, fn in (("Choose my own image…", "Choose my own image\nPick a PNG or JPG. It is cropped to a square and copied into Data/Icons.", self._choose_image),
+                              ("Create desktop shortcut", "Create desktop shortcut\nAdds a Jarvis shortcut to your Desktop that uses this icon.", self._shortcut),
+                              ("Open icon folder", "Open icon folder\nYour custom pictures and the exported .ico file live here.", self._open_icon_folder)):
+            b = QPushButton(text); b.setProperty("kind", "ghost"); b.setCursor(Qt.PointingHandCursor); b.setToolTip(tip); b.clicked.connect(fn)
+            btns.addWidget(b)
+            if fn == self._shortcut:
+                self.sc_btn = b; btns.addWidget(self.sc_spin)
+        btns.addStretch(1)
+        ac.body.addLayout(btns); ac.body.addWidget(self.icon_msg)
+        self._shortcutDone.connect(self._shortcut_done)
+        col.addWidget(ac)
+        self._icon_previews()
 
         # ------------------------------------------------ Island
         ic = Card("Dynamic Island", "maximize")
@@ -199,6 +310,61 @@ class CustomizePage(QWidget):
             t.set_selected(t.key == key)
         Config.save({"OrbStyle": key})
         self.orbChosen.emit(key)
+        if Config.get("AppIcon", "Orb") == "Orb":
+            self._icon_changed()
+
+    # ------------------------------------------------------------------------------------ app icon
+    def _icon_previews(self):
+        self.big.setPixmap(appicon.pixmap(104)); self.p32.setPixmap(appicon.pixmap(32)); self.p16.setPixmap(appicon.pixmap(16))
+
+    def _icon_changed(self):
+        cur = Config.get("AppIcon", "Orb")
+        for t in self.icon_tiles:
+            t.reload(); t.set_selected(t.key == cur)
+        self._icon_previews()
+        self.iconChanged.emit()
+
+    def _icon_pick(self, key):
+        if key == "Custom" and not appicon.custom_path().is_file():
+            self._choose_image()                                       # nothing chosen yet: ask for a picture first
+            return
+        Config.save({"AppIcon": key})
+        self.icon_msg.setText("")
+        self._icon_changed()
+
+    def _icon_shape(self, v):
+        Config.save({"AppIconShape": v}); self._icon_changed()
+
+    def _icon_colour(self, v):
+        Config.save({"AppIconFollowAccent": "On" if v == "Follow accent" else "Off"}); self._icon_changed()
+
+    def _choose_image(self):
+        try:      # Qt's own dialog (the native Windows one can trip over another library's COM apartment)
+            path, _ = QFileDialog.getOpenFileName(self, "Choose a picture for the Jarvis icon", os.path.expanduser("~"),
+                                                  "Pictures (*.png *.jpg *.jpeg *.bmp *.webp);;All files (*)", options=QFileDialog.DontUseNativeDialog)
+        except Exception:
+            return
+        if not path:
+            return
+        if appicon.import_custom(path):
+            self.icon_msg.setText("Your picture is now the Jarvis icon.")
+            self._icon_changed()
+        else:
+            self.icon_msg.setText("I couldn't read that picture. Try a PNG or JPG.")
+
+    def _shortcut(self):
+        self.sc_btn.setEnabled(False); self.sc_spin.start(); self.icon_msg.setText("Creating the shortcut…")
+        threading.Thread(target=lambda: self._shortcutDone.emit(*appicon.create_shortcut()), daemon=True).start()
+
+    def _shortcut_done(self, ok, msg):
+        self.sc_spin.stop(); self.sc_btn.setEnabled(True); self.icon_msg.setText(msg)
+
+    def _open_icon_folder(self):
+        appicon.APPICON_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            os.startfile(str(appicon.APPICON_DIR)) if sys.platform == "win32" else subprocess.Popen(["xdg-open", str(appicon.APPICON_DIR)])
+        except Exception as e:
+            self.icon_msg.setText(f"Couldn't open the folder: {e}")
 
     def _look(self, v):
         Config.save({"IslandTheme": v})

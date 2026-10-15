@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """The assistant engine: one place where text/voice requests become actions.
 
-Pipeline:  safety guard -> local skills (instant, offline) -> AI decision model -> executors -> reply (+ speech)
+Pipeline:  safety guard -> answer to a pending question -> local skills (instant, offline; notes/reminders live in Backend.Organizer)
+           -> AI decision model (sees history + capabilities + live state) -> executors -> reply (+ speech)
+Every turn - chat answers AND command results - is written to the shared memory (Backend.Chatbot), and every AI call gets the same
+live picture of notes / reminders / timers (Backend.Context), so the models no longer contradict what Jarvis actually did.
 The UI (main window, Dynamic Island, tray) only talks to this object through Qt signals/slots.
 Mic state comes from exactly one source: Backend.Audio.AudioHub (see micStateChanged).
 """
@@ -12,10 +15,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PyQt5.QtCore import QObject, pyqtSignal
 
-from Backend import Audio, Automation, Chatbot, Config, Health, LLM, Safety, Skills, TextToSpeech
+from Backend import Audio, Automation, Chatbot, Config, Context, Greeting, Health, LLM, Organizer, Safety, Skills, TextToSpeech, Util
+from Backend.Dialog import Dialog
 from Backend.Config import log
 from Backend.Result import Result
-from Backend.Scheduler import Scheduler, parse_when
+from Backend.Scheduler import Scheduler
 from Backend.Wake import extract_command
 
 IDLE, LISTENING, THINKING, SPEAKING, ERROR = "idle", "listening", "thinking", "speaking", "error"
@@ -41,6 +45,7 @@ class Engine(QObject):
         self.state = IDLE
         self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="jarvis")
         self.scheduler = Scheduler(self._on_sched)
+        self.dialog = Dialog()                      # pending questions + "what we were just talking about"
         self.speak_replies = Config.flag("SpeakReplies", False)
         self.muted = False
         self._active = 0
@@ -107,8 +112,8 @@ class Engine(QObject):
             text = (f"Your {ev['label'].lower()} is finished." if is_timer else f"Reminder: {ev['text']}.")
             self._pool.submit(self._speak_event, text)
 
-    def _speak_event(self, text):
-        """Say a reminder / timer out loud. Waits for any answer that is already being spoken (never cuts it off)."""
+    def _speak_event(self, text, what="reminder", channel="reminders"):
+        """Say a reminder / timer / greeting out loud. Waits for any answer that is already being spoken (never cuts it off)."""
         try:
             end = time.time() + 40
             while TextToSpeech.is_speaking() and time.time() < end:
@@ -119,9 +124,9 @@ class Engine(QObject):
             try:
                 if self.state == IDLE:
                     self._set(SPEAKING)
-                spoke = TextToSpeech.speak(text, channel="reminders")
+                spoke = TextToSpeech.speak(text, channel=channel)
                 if not spoke:
-                    self._note("tts", "warn", "Voice output", "I couldn't speak that reminder. Check your speakers and internet, or test the voice in Settings > Voice.", 300)
+                    self._note("tts", "warn", "Voice output", f"I couldn't speak that {what}. Check your speakers and internet, or test the voice in Settings > Voice.", 300)
             finally:
                 if self.state == SPEAKING:
                     self._set(IDLE)
@@ -130,6 +135,15 @@ class Engine(QObject):
                 threading.Timer(0.5, self._resume).start()
         except Exception:
             log.exception("speaking an event failed")
+
+    # ------------------------------------------------------------ greeting
+    def greet(self, speak: bool = True):
+        """Hello by the clock ('Good morning, sir.' / 'You're up late...'), plus what is coming up today. Offline, instant."""
+        text = Greeting.startup_message(self.scheduler)
+        self.assistantSaid.emit(Result(text, icon=Greeting.icon(), kind="chat", speak=False, extra={"greeting": True}))
+        self.activity.emit(Greeting.icon(), text[:90], True)
+        if speak and not self.muted:
+            self._pool.submit(self._speak_event, text, "greeting", "replies")
 
     # ----------------------------------------------------------------- mic
     def _on_mic_state(self, state, detail):
@@ -221,7 +235,13 @@ class Engine(QObject):
             self.activity.emit(result.icon, result.text[:90], result.ok)
             if result.extra.get("goto"):
                 self.gotoPage.emit(result.extra["goto"])
+            if result.kind != "error" and not result.extra.get("ai_error"):
+                Chatbot.remember_turn(text, result.text)           # one shared memory for the router AND the chat AI
+                if result.kind == "action" and result.ok:
+                    self.dialog.note_action(result.text[:140].rstrip("."))
             self._deliver(result, source)
+            if result.extra.get("expect_reply") and source in ("voice", "wake"):
+                threading.Timer(1.0, self._listen_for_answer).start()       # a question was asked: listen for the answer without the wake word
         finally:
             with self._active_lock:
                 self._active -= 1
@@ -234,18 +254,31 @@ class Engine(QObject):
             if self._active == 0:
                 self.hub.pause(False)
 
+    def _listen_for_answer(self):
+        with self._active_lock:
+            if self._active > 0 or TextToSpeech.is_speaking():
+                return
+        self.hub.pause(False)
+        self.hub.arm_command(10.0)
+
     def _process(self, text) -> Result:
         if Safety.is_delete_request(text):
             return Result(Safety.refusal(text), ok=False, icon="shield-off", kind="blocked")
+        answered = self.dialog.resume(Util.strip_wake(text), self)       # "What should I remind you about?" -> "call mom"
+        if answered is not None:
+            return answered
         local = Skills.run_local(text, self)
         if local is not None:
             return local
         from Backend.Model import FirstLayerDMM
-        decisions = FirstLayerDMM(text)
+        decisions = FirstLayerDMM(text, Chatbot.recent(8), self._world())
         log.info("decision: %s", decisions)
         if any(Safety.is_blocked_command(d) for d in decisions):
             return Result(Safety.refusal(text), ok=False, icon="shield-off", kind="blocked")
         return self._execute(decisions, text)
+
+    def _world(self):
+        return Context.block(self.scheduler, self.dialog)
 
     def _execute(self, decisions, original) -> Result:
         results, general, realtime = [], [], []
@@ -277,13 +310,11 @@ class Engine(QObject):
                     results.append(Automation.write_content(rest))
                 elif low.startswith("system"):
                     results.append(Skills.run_local(rest, self) or Result.error(f"I can't do '{rest}' yet."))
-                elif low.startswith("reminder"):
-                    when, msg = parse_when(rest)
-                    if when:
-                        self.scheduler.add_reminder(when, msg or "your reminder")
-                        results.append(Result(f"Reminder set for {when.strftime('%I:%M %p on %d %B').lstrip('0')}: {msg}.", icon="bell"))
-                    else:
-                        results.append(Result.error("I couldn't understand the reminder time."))
+                elif low.startswith(("reminder", "note")):
+                    cmd = Util.strip_wake(original) if Organizer.related(original) else rest
+                    r = Organizer.handle(cmd, self) or Organizer.handle(rest, self)
+                    results.append(r or Result("I couldn't work out that one. Try 'remind me to call mom at 5 pm', 'make a note buy milk', "
+                                               "'what's on my notes' or 'reschedule it to 6 pm'.", ok=False, icon="help-circle", kind="chat"))
                 elif low.startswith(("whatsapp to", "send message", "telegram to")):
                     kind = "telegram" if low.startswith("telegram") else "whatsapp"
                     results.append(Automation.send_message(kind, re.sub(r"^(?:whatsapp to|send message(?: to)?|telegram to)\s*", "", d, flags=re.I)))
@@ -303,10 +334,17 @@ class Engine(QObject):
                     card = {"type": "browse", "title": "Sources", "subtitle": "Tap a source to open it", "icon": "link", "url": "",
                             "links": [{"title": t, "url": u} for t, u in src[:3]]}
             else:
-                ans, icon = Chatbot.ChatBot(q), "message-circle"
-            results.append(Result(ans, icon=icon, kind="chat", card=card))
+                org = Organizer.handle(Util.strip_wake(original), self) if Organizer.related(original) else None
+                if org is not None:                         # safety net: notes / reminders never go to the chat AI blindly
+                    results.append(org)
+                    ans = None
+                else:
+                    ans, icon = self._chat(q), "message-circle"
+            if ans is not None:
+                results.append(Result(ans, icon=icon, kind="chat", card=card))
         if not results:
-            return Result(Chatbot.ChatBot(original), icon="message-circle", kind="chat")
+            org = Organizer.handle(Util.strip_wake(original), self) if Organizer.related(original) else None
+            return org or Result(self._chat(original), icon="message-circle", kind="chat")
         if len(results) == 1:
             return results[0]
         chat = [r for r in results if r.kind == "chat"]
@@ -315,6 +353,14 @@ class Engine(QObject):
         card = next((r.card for r in reversed(acts) if r.card and r.card.get("type") == "browse"), None) or main.card or (acts[-1].card if acts else None)
         return Result(" ".join([r.text for r in acts] + [r.text for r in chat]), ok=all(r.ok for r in results), icon=main.icon,
                       card=card, kind="chat" if chat else "action")
+
+    def _chat(self, q) -> str:
+        """Ask the chat AI with the live picture of the world in view, and never let it claim an action it can't have done."""
+        ans = Chatbot.ChatBot(q, self._world())
+        if Context.claims_action(ans):
+            log.info("chat answer claimed an action it can't have done; replaced: %r", ans[:100])
+            return Context.HONEST_FALLBACK
+        return ans
 
     # ------------------------------------------------------------ delivery
     def _deliver(self, result: Result, source: str):

@@ -3,8 +3,10 @@
 
 # Private conversation history
 ChatLog/*
+Content/*
 Images/*
 Logs/*
 Notes/*
 Sound/*
+Icons/*
 reminders.json

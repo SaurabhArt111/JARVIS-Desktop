@@ -15,7 +15,7 @@ from Backend import Config, SystemControl
 from . import icons, theme
 from .cards import LevelCard
 from .flow import FlowLayout
-from .widgets import Card, Gauge, IconButton, Sparkline, _STATE_LABEL, make_orb
+from .widgets import Card, Gauge, IconButton, Sparkline, Spinner, _STATE_LABEL, make_orb
 
 COMPACT_BELOW = 800        # window height (px) under which the compact layout is used
 
@@ -107,7 +107,10 @@ class HomePage(QWidget):
         self.state_l = _lbl("Ready", 14, True, color="accent"); self.state_l.setAlignment(Qt.AlignCenter)
         self.live = _lbl("", 11, color="muted"); self.live.setAlignment(Qt.AlignCenter); self.live.setWordWrap(True)
         self.hint = _lbl("", 9.5, color="muted"); self.hint.setAlignment(Qt.AlignCenter)
-        mid.addWidget(self.state_l); mid.addWidget(self.live); mid.addWidget(self.hint)
+        state_row = QHBoxLayout(); state_row.setSpacing(8); state_row.addStretch(1)
+        self.state_spin = Spinner(18, "accent2")                       # loader: visible only while Jarvis is thinking
+        state_row.addWidget(self.state_spin); state_row.addWidget(self.state_l); state_row.addStretch(1)
+        mid.addLayout(state_row); mid.addWidget(self.live); mid.addWidget(self.hint)
         qa = Card("Quick actions", "zap")
         qa_host = QWidget(); row = FlowLayout(qa_host, 0, 4)          # wraps onto a second line on narrow windows
         actions = [("volume-x", "Mute / unmute\nToggle the computer's sound.", "toggle mute"), ("volume-1", "Volume down\nLower the volume a little.", "volume down"),
@@ -203,8 +206,16 @@ class HomePage(QWidget):
         key = {"idle": "accent", "listening": "accent", "thinking": "accent2", "speaking": "accent", "error": "err"}[state]
         self.state_l.setText(_STATE_LABEL[state])
         self.state_l.setStyleSheet(f"color:{theme.C[key]}; background:transparent;")
+        self.state_spin.start() if state == "thinking" else self.state_spin.stop()
         if state == "idle":
-            QTimer.singleShot(2500, lambda: self.engine.state == "idle" and self.live.setText(""))
+            QTimer.singleShot(2500, self._clear_live_if_idle)
+
+    def _clear_live_if_idle(self):
+        try:                                      # the page may have been rebuilt (theme change) while the timer ran
+            if self.engine.state == "idle":
+                self.live.setText("")
+        except RuntimeError:
+            pass
 
     def set_live(self, text):
         self.live.setText(text if len(text) < 90 else text[:88] + "…")

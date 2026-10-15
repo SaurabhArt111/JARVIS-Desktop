@@ -17,8 +17,8 @@ from pathlib import Path
 
 import requests
 
-from Backend import Automation, Config, Scheduler, SystemControl as SC, WindowControl as WC
-from Backend.Config import NOTES_DIR, log
+from Backend import Automation, Config, Greeting, Organizer, Scheduler, SystemControl as SC, Util, WindowControl as WC
+from Backend.Config import log
 from Backend.Result import Result
 
 IS_WIN = sys.platform == "win32"
@@ -43,12 +43,7 @@ VERBS = ("switch to", "use", "turn", "open", "launch", "start", "close", "switch
 
 # ------------------------------------------------------------------ helpers
 def _strip(text):
-    t = text.strip().lower()
-    for w in Config.wake_words() + ["hey", "ok", "okay", "yo"]:
-        t = re.sub(rf"^(?:hey\s+|ok\s+|okay\s+)?{re.escape(w)}[\s,:.!-]*", "", t)
-    t = re.sub(r"^(?:please|can you|could you|would you|will you|i want you to|i need you to)\s+", "", t)
-    t = re.sub(r"\s+(?:please|for me|now)[.!?]*$", "", t)
-    return t.strip(" .!?,")
+    return Util.strip_wake(text).lower()
 
 
 def _ordinal_display(s):
@@ -179,26 +174,35 @@ def _displays_list():
     return Result(f"You have {n} display{'s' if n != 1 else ''} connected.", icon="monitor", card={"type": "displays", "items": items})
 
 
-# --------------------------------------------------------------- notes
-def _add_note(text):
-    NOTES_DIR.mkdir(parents=True, exist_ok=True)
-    path = NOTES_DIR / "notes.txt"
-    with open(path, "a", encoding="utf-8") as f:   # append only
-        f.write(f"[{dt.datetime.now():%Y-%m-%d %H:%M}] {text}\n")
-    return Result(f"Noted: {text}", icon="file-text", card={"type": "info", "title": "Note saved", "subtitle": text, "icon": "file-text"})
-
-
-def _read_notes():
-    path = NOTES_DIR / "notes.txt"
-    if not path.exists() or not path.read_text(encoding="utf-8").strip():
-        return Result("You don't have any notes yet.", icon="file-text")
-    lines = path.read_text(encoding="utf-8").strip().splitlines()[-5:]
-    return Result("Your latest notes: " + " ... ".join(l.split("] ", 1)[-1] for l in lines), icon="file-text")
+# ----------------------------------------------------------- volume / brightness follow-up
+def _ask_adjust(what, ctx):
+    """'adjust the volume' alone is not enough to act on - ask, then do exactly what the answer says."""
+    def handler(raw, c, tries=0):
+        t = raw.strip(" .!?,").lower()
+        m = re.search(r"\b(\d{1,3})\b", t)
+        if m:
+            return _one(f"set {what} to {m.group(1)}", c)
+        if re.search(r"\b(up|higher|more|increase|raise|louder|brighter)\b", t):
+            return _one(f"{what} up", c)
+        if re.search(r"\b(down|lower|less|decrease|reduce|quieter|dimmer)\b", t):
+            return _one(f"{what} down", c)
+        if re.search(r"\b(max|maximum|full)\b", t):
+            return _one(f"set {what} to 100", c)
+        if re.search(r"\b(half|middle)\b", t):
+            return _one(f"set {what} to 50", c)
+        if tries < 1:
+            c.dialog.ask(lambda r2, c2: handler(r2, c2, 1), label=what)
+            return Result(f"Sorry, say up, down, or a number from 0 to 100.", icon="help-circle", kind="chat", extra={"expect_reply": True})
+        return Result("Okay, I've left it as it is.", icon="help-circle", kind="chat")
+    ctx.dialog.ask(handler, label=what)
+    return Result(f"Sure. Should I turn the {what} up, down, or set it to a number?", icon="volume-2" if what == "volume" else "sun", kind="chat", extra={"expect_reply": True})
 
 
 # ----------------------------------------------------------- one command
-def _one(t, ctx):
-    """Try to execute a single normalised command. Returns Result or None."""
+def _one(t, ctx, raw=None):
+    """Try to execute a single normalised command. Returns Result or None.
+    `t` is lower-case; `raw` is the same text with the user's capitalisation (notes and reminders keep it)."""
+    raw = raw or t
     # ---- time / date
     if re.fullmatch(r"(?:what(?:'s| is) the |what time is it|tell me the |whats the )?(?:current )?time(?: is it)?(?: now| right now)?", t) or t in ("what time is it", "time please"):
         n = dt.datetime.now()
@@ -207,11 +211,17 @@ def _one(t, ctx):
         n = dt.datetime.now()
         return Result(f"Today is {n.strftime('%A, %d %B %Y')}.", icon="calendar", card={"type": "info", "title": n.strftime("%A"), "subtitle": n.strftime("%d %B %Y"), "icon": "calendar"})
 
+    # ---- greetings ("hello", "good morning", "good night") - answered by the clock, not by the AI
+    g = Greeting.reply_to(t)
+    if g:
+        return Result(g, icon=Greeting.icon(), kind="chat")
+
     # ---- help / identity / jokes
-    if re.search(r"\b(what can you do|help me|show (?:me )?(?:your )?(?:commands|features|capabilities)|your capabilities)\b", t):
-        return Result("I can open and control apps and windows across all your displays, adjust volume and brightness, "
-                      "set timers and reminders, take notes, check the weather, search the web, write content and "
-                      "answer anything you ask. I never delete anything.", icon="zap", kind="info")
+    if re.search(r"\b(what can you do|what you can do|help me|show (?:me )?(?:your )?(?:commands|features|capabilities)|your capabilities)\b", t):
+        return Result("I can open apps, files and websites (even in a browser you name), control windows across your displays, play music "
+                      "and pause what's already playing, adjust volume and brightness, set timers, reminders and alarms, keep notes "
+                      "(a note with a time in it becomes a reminder too), reschedule or edit them, check the weather, search the web, "
+                      "write content and answer questions. I never delete anything.", icon="zap", kind="info")
     if re.search(r"\btell me a joke\b|\bmake me laugh\b|^joke$", t):
         return Result(random.choice(JOKES), icon="smile", kind="chat")
 
@@ -252,30 +262,10 @@ def _one(t, ctx):
         return Result(f"{left // 60} minutes and {left % 60} seconds left.", icon="clock",
                       card={"type": "timer", "seconds": ts[0]["seconds"], "ends": ts[0]["ends"], "label": ts[0]["label"]})
 
-    # ---- reminders
-    m = re.match(r"^(?:remind me|set (?:a )?reminder|reminder)\s*(?:to|that|for|about)?\s*(.+)$", t)
-    if m:
-        body = m.group(1)
-        when, text = Scheduler.parse_when(body)
-        if not when:
-            return Result.error("When should I remind you? Try: remind me in 10 minutes to stretch.")
-        text = re.sub(r"^(?:to|that|about)\s+", "", text).strip() or "your reminder"
-        ctx.scheduler.add_reminder(when, text)
-        nice = when.strftime("%I:%M %p on %A %d %B").lstrip("0")
-        return Result(f"Okay, I'll remind you to {text} at {nice}.", icon="bell",
-                      card={"type": "info", "title": "Reminder set", "subtitle": f"{text} - {nice}", "icon": "bell"})
-    if re.search(r"\b(?:my|upcoming) reminders\b|\bwhat(?:'s| are) my reminders\b", t):
-        up = ctx.scheduler.upcoming()[:4]
-        if not up:
-            return Result("You have no upcoming reminders.", icon="bell")
-        return Result("Upcoming: " + "; ".join(f"{r['text']} at {r['when'].replace('T', ' ')}" for r in up), icon="bell")
-
-    # ---- notes
-    m = re.match(r"^(?:take a note|make a note|note down|note that|write down|add a note)\s*(?:that|to|:)?\s*(.+)$", t)
-    if m:
-        return _add_note(m.group(1))
-    if re.match(r"^(?:read|show) (?:me )?my notes$", t):
-        return _read_notes()
+    # ---- reminders & notes (add / list / reschedule / edit / complete) - one place, shared with the AI via Backend.Context
+    r = Organizer.handle(raw, ctx)
+    if r is not None:
+        return r
 
     # ---- volume / brightness / media
     if re.match(r"^(?:toggle mute|mute/unmute)$", t):
@@ -289,6 +279,9 @@ def _one(t, ctx):
         ok, msg = SC.set_mute(False)
         v = SC.get_volume()
         return Result("Unmuted." if ok else msg, ok=ok, icon="volume-2", card={"type": "level", "kind": "volume", "label": "Volume", "value": v if v is not None else 50, "icon": "volume-2"} if ok else None)
+    m = re.match(r"^(?:adjust|change|modify|fix|control)\s+(?:the\s+|my\s+)?(volume|brightness|sound)$", t)
+    if m:
+        return _ask_adjust("volume" if m.group(1) == "sound" else m.group(1), ctx)
     m = re.match(r"^(?:set )?(?:the )?(volume|brightness)(?: to| at)?\s+(\d{1,3})\s*(?:%|percent)?$", t) or re.match(r"^(?:set|change|turn)\s+(?:the\s+)?(volume|brightness)\s+(?:to|at)\s+(\d{1,3})", t)
     if m:
         what, v = m.group(1), int(m.group(2))
@@ -563,19 +556,25 @@ _SPLIT = re.compile(r"\s*(?:,\s*and then|\band then\b|\bthen\b|\band\b|,)\s+", r
 
 def run_local(text, ctx):
     """Return Result for a local command (possibly compound) or None to defer to the AI."""
-    t = _strip(text)
+    greet = Greeting.reply_to((text or "").strip(" .!?,").lower())      # "hey jarvis", "hello", "good morning"
+    if greet:
+        return Result(greet, icon=Greeting.icon(), kind="chat")
+    raw = Util.strip_wake(text)
+    t = raw.lower()
     if not t:
         return None
-    parts = [p.strip() for p in _SPLIT.split(t) if p.strip()]
+    parts_raw = [p.strip() for p in _SPLIT.split(raw) if p.strip()]
+    parts = [p.lower() for p in parts_raw]
     if len(parts) >= 2 and all(p.startswith(VERBS) for p in parts):
         results = []
-        for p in parts:
-            r = _one(p, ctx)
+        for p, pr in zip(parts, parts_raw):
+            r = _one(p, ctx, pr)
             if r is None:
                 results = None
                 break
             results.append(r)
         if results:
             ok = all(r.ok for r in results)
-            return Result(" ".join(r.text for r in results), ok=ok, icon=results[-1].icon, card=results[-1].card)
-    return _one(t, ctx)
+            return Result(" ".join(r.text for r in results), ok=ok, icon=results[-1].icon, card=results[-1].card,
+                          extra=results[-1].extra)
+    return _one(t, ctx, raw)

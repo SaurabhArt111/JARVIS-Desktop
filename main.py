@@ -32,12 +32,11 @@ if sys.platform == "win32":
         pass
 
 from PyQt5.QtCore import QObject, Qt, QTimer
-from PyQt5.QtGui import QIcon
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QAction, QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from Backend import Config
-from Backend.Config import GRAPHICS_DIR, LOG_DIR, log
+from Backend.Config import LOG_DIR, log
 
 def _start_crash_log():
     """Native crashes (access violations ...) leave a trace in Data/Logs/crash.log.
@@ -107,6 +106,7 @@ class Runtime(QObject):
         w.commandRequested.connect(lambda t: e.submit(t, "text"))
         w.quietCommand.connect(lambda t: e.submit(t, "text", echo=False))
         w.settingsApplied.connect(self.reload)
+        w.iconChanged.connect(self._apply_icon)
         w.islandToggled.connect(lambda on: i.reload_settings())
         i.submitText.connect(lambda t: e.submit(t, "text"))
         i.micRequested.connect(e.activate)
@@ -118,6 +118,7 @@ class Runtime(QObject):
         e.stateChanged.connect(self._tray_state)
 
         self._tray()
+        self._apply_icon()
         self._register_hotkeys()
         e.start_audio()                               # the AudioHub owns the microphone from here on
         if not ("--hidden" in sys.argv or Config.flag("StartMinimized", False)):
@@ -125,9 +126,17 @@ class Runtime(QObject):
         QTimer.singleShot(1500, self._greet)
 
     # ----------------------------------------------------------- tray
+    def _apply_icon(self):
+        """Window, taskbar, tray and title bar all use the icon chosen in Customize (and it follows the accent colour)."""
+        try:
+            from Frontend.GUI import appicon
+            appicon.apply_everywhere(self.app, getattr(self, "tray", None), self.win)
+        except Exception:
+            log.exception("could not apply the app icon")
+
     def _tray(self):
-        icon_path = GRAPHICS_DIR / "Jarvis.png"
-        self.tray = QSystemTrayIcon(QIcon(str(icon_path)) if icon_path.exists() else self.app.windowIcon(), self.app)
+        from Frontend.GUI import appicon
+        self.tray = QSystemTrayIcon(appicon.qicon(), self.app)
         m = QMenu()
         for text, fn in (("Open Jarvis", self.show_main), ("Talk now", lambda: self.engine.activate()),
                          ("Type to Jarvis", self.island.toggle_input), ("Toggle Dynamic Island", self._toggle_island),
@@ -166,6 +175,7 @@ class Runtime(QObject):
         self.island.reload_settings()
         self.engine.reload_config()
         self.win.home.set_hint()
+        self._apply_icon()                              # the accent colour may have changed
         self._register_hotkeys()
 
     def _register_hotkeys(self):
@@ -189,8 +199,12 @@ class Runtime(QObject):
                 self.engine.notify.emit("warn", "Hotkey unavailable", f"“{key}” couldn't be registered. Pick another in Settings > General.")
 
     def _greet(self):
+        """Hello by the clock. Silent (but still shown) when Jarvis starts hidden in the tray, so it never talks at you at login."""
+        if Config.flag("GreetOnStart", True):
+            hidden = "--hidden" in sys.argv or Config.flag("StartMinimized", False)
+            self.engine.greet(speak=Config.flag("SpeakGreeting", True) and not hidden)
         if not self.engine.ai_ready():
-            self.engine.notify.emit("warn", "AI not set up", "Open Settings > AI and add a free Groq or Cohere key, or set up local AI. Everything else works now.")
+            QTimer.singleShot(2500, lambda: self.engine.notify.emit("warn", "AI not set up", "Open Settings > AI and add a free Groq or Cohere key, or set up local AI. Everything else works now."))
 
     def quit(self):
         try:
@@ -211,6 +225,12 @@ def _already_running() -> bool:
 
 
 def main():
+    if sys.platform == "win32":
+        try:       # own taskbar identity: Windows shows OUR icon instead of grouping us under python.exe
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Saurabh.Jarvis.Assistant")
+        except Exception:
+            pass
     app = QApplication(sys.argv)
     app.setApplicationName("Jarvis")
     if _already_running():
@@ -218,9 +238,11 @@ def main():
     server = QLocalServer()
     QLocalServer.removeServer(SERVER_NAME)           # clears a stale socket left by a crashed copy (not user data)
     server.listen(SERVER_NAME)
-    icon = GRAPHICS_DIR / "Jarvis.png"
-    if icon.exists():
-        app.setWindowIcon(QIcon(str(icon)))
+    try:
+        from Frontend.GUI import appicon
+        app.setWindowIcon(appicon.qicon())
+    except Exception:
+        log.exception("could not load the app icon")
     try:
         rt = Runtime(app)
     except Exception as e:

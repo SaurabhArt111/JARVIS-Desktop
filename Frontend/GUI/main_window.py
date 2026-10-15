@@ -116,7 +116,8 @@ class TitleBar(QWidget):
         self.refresh()
 
     def refresh(self):
-        self.logo.setPixmap(icons.pixmap("cpu", theme.C["accent"], 24))
+        from . import appicon
+        self.logo.setPixmap(appicon.pixmap(26))
         self.name.setText(Config.assistant_name())
         self.name.setStyleSheet(f"color:{theme.C['text']};")
         for b in (self.mute, self.island, self.mn, self.mx, self.cl):
@@ -146,6 +147,7 @@ class MainWindow(QMainWindow):
     micRequested = pyqtSignal()
     settingsApplied = pyqtSignal()
     islandToggled = pyqtSignal(bool)
+    iconChanged = pyqtSignal()              # the app icon changed (main.py updates the taskbar and tray)
 
     def __init__(self, engine):
         super().__init__()
@@ -227,6 +229,7 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(self.settings)
         self.customize.orbChosen.connect(lambda _k: self.home.replace_orb())
         self.customize.islandLookChanged.connect(self.settingsApplied.emit)
+        self.customize.iconChanged.connect(self._icon_changed)
         self.customize.goSettings.connect(lambda key: (self.go(SETTINGS_I), self.settings._goto(key)))
         self.home.micClicked.connect(self.micRequested.emit)
         self.chat.micClicked.connect(self.micRequested.emit)
@@ -239,6 +242,11 @@ class MainWindow(QMainWindow):
         self.home.set_state(self.engine.state)
         self.chat.on_mic(self.engine.hub.state)
         self.stack.setCurrentIndex(cur)
+
+    def _icon_changed(self):
+        """The app icon was changed in Customize: update the title bar and tell main.py (tray / taskbar)."""
+        self.title.refresh()
+        self.iconChanged.emit()
 
     def go(self, i):
         self.stack.setCurrentIndex(i)

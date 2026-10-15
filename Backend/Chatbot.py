@@ -1,5 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Conversational brain with persistent (append-only) memory."""
+"""Conversational brain with persistent (append-only) memory.
+
+Two fixes live here:
+* History is stored with a timestamp (`ts`) but ONLY `role` + `content` are ever sent to an AI provider. (Groq rejected the extra
+  field with a 400 error, so chat quietly fell back to another AI or failed.)
+* Memory is shared. Every turn - including commands like "remind me ..." - is remembered by the Engine, so the chat AI and the
+  command router both see what really happened. The system prompt also carries live data (reminders, notes, timers).
+"""
 import datetime
 import json
 import re
@@ -44,9 +51,20 @@ def _load():
     return _messages
 
 
+def _wire(msgs):
+    """What providers may see: role + content only (no timestamps or other fields)."""
+    return [{"role": m["role"], "content": str(m.get("content", ""))} for m in msgs if m.get("content")]
+
+
 def history():
     with _lock:
-        return list(_load())
+        return _wire(_load())
+
+
+def recent(n=8):
+    """The last n turns, safe to send to any provider (used by the command router too)."""
+    with _lock:
+        return _wire(_load()[-n:])
 
 
 def remember(role: str, content: str):
@@ -61,7 +79,7 @@ def remember(role: str, content: str):
             log.warning("Could not save chat log: %s", e)
 
 
-def system_prompt() -> str:
+def system_prompt(world: str = "") -> str:
     u, a = Config.username(), Config.assistant_name()
     now = datetime.datetime.now()
     return (
@@ -70,14 +88,14 @@ def system_prompt() -> str:
         "- Be concise: 1-3 short sentences unless the user asks for detail. No markdown asterisks. No emojis.\n"
         "- Speak naturally; the reply may be read aloud. Address the user as 'Sir' only occasionally.\n"
         "- Reply in English even if the input is in another language.\n"
-        "- You can open and control apps, windows and displays, adjust volume and brightness, set timers and "
-        "reminders, take notes, search the web, write content and generate images - but only when the user "
-        "asks via a command. Never claim to have done something you were not asked to do.\n"
+        "- You are one part of a larger assistant. Other parts (not you) run the commands; you only talk. \n"
+        "- Never claim to have done something. You did not add, save, move or schedule anything in this reply.\n"
         "- You CANNOT delete, erase, uninstall or remove files, folders, apps, history or data. If asked, "
         "politely say that capability is disabled.\n"
         "- No medical, legal or financial advice beyond general information.\n"
         "- Your creator is Saurabh Surendrakumar Maurya (mention only if asked).\n"
-        f"Current local time: {now.strftime('%A %d %B %Y, %I:%M %p')}."
+        f"Current local time: {now.strftime('%A %d %B %Y, %I:%M %p')}.\n\n"
+        + (world or "")
     )
 
 
@@ -90,16 +108,19 @@ def clean(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
-def ChatBot(query: str) -> str:
-    """Answer `query` (raises LLM.LLMError on failure)."""
+def ChatBot(query: str, world: str = "") -> str:
+    """Answer `query` (raises LLM.LLMError on failure). `world` = Backend.Context.block(...): capabilities + live state.
+    The Engine records the turn in memory afterwards (see remember_turn), so nothing is stored twice."""
     query = (query or "").strip()
     if not query:
         return "I didn't catch that. Could you say it again?"
     with _lock:
-        msgs = _load()
-        ctx = msgs[-CONTEXT_TURNS:] + [{"role": "user", "content": query}]
-    answer = clean(LLM.chat([{"role": "system", "content": system_prompt()}] + ctx,
-                            temperature=0.7, max_tokens=900))
-    remember("user", query)
-    remember("assistant", answer)
-    return answer
+        ctx = _wire(_load()[-CONTEXT_TURNS:]) + [{"role": "user", "content": query}]
+    return clean(LLM.chat([{"role": "system", "content": system_prompt(world)}] + ctx, temperature=0.7, max_tokens=900))
+
+
+def remember_turn(user_text: str, assistant_text: str):
+    """Record one full exchange (chat answers AND command results), so every AI sees the same conversation."""
+    if user_text and assistant_text:
+        remember("user", user_text)
+        remember("assistant", assistant_text)
