@@ -8,6 +8,7 @@ live picture of notes / reminders / timers (Backend.Context), so the models no l
 The UI (main window, Dynamic Island, tray) only talks to this object through Qt signals/slots.
 Mic state comes from exactly one source: Backend.Audio.AudioHub (see micStateChanged).
 """
+import random
 import re
 import threading
 import time
@@ -140,6 +141,7 @@ class Engine(QObject):
     def greet(self, speak: bool = True):
         """Hello by the clock ('Good morning, sir.' / 'You're up late...'), plus what is coming up today. Offline, instant."""
         text = Greeting.startup_message(self.scheduler)
+        Chatbot.remember("assistant", text)                        # so the chat log (and the AI) know what Jarvis just said
         self.assistantSaid.emit(Result(text, icon=Greeting.icon(), kind="chat", speak=False, extra={"greeting": True}))
         self.activity.emit(Greeting.icon(), text[:90], True)
         if speak and not self.muted:
@@ -173,11 +175,19 @@ class Engine(QObject):
             return
         hit, rest = extract_command(text)
         if hit and not rest:                       # the user only said/typed the name: start listening
+            self._wake_ack(text, source)
             self.activate()
             return
         if echo:
             self.userSaid.emit(text, source)
         self._pool.submit(self._safe_handle, text, source)
+
+    def _wake_ack(self, text, source):
+        """Saying just the name wakes Jarvis. It is shown in the chat and written to the chat log like any other turn."""
+        ack = random.choice(["Yes, {a}?", "I'm listening, {a}.", "Go ahead, {a}.", "At your service, {a}."]).format(a=Greeting.address())
+        self.userSaid.emit(text, source)
+        self.assistantSaid.emit(Result(ack, icon="mic", kind="chat", speak=False, extra={"quiet": True}))
+        Chatbot.remember_turn(text, ack)
 
     def activate(self, command=""):
         """Mic button / hotkey / click on the orb. Toggles listening."""
@@ -267,9 +277,23 @@ class Engine(QObject):
         answered = self.dialog.resume(Util.strip_wake(text), self)       # "What should I remind you about?" -> "call mom"
         if answered is not None:
             return answered
+        return self._route(text)
+
+    def _route(self, text) -> Result:
+        """Local skills first (instant, offline), then the AI router. For a request with several commands the local layer does the
+        parts it understands and hands ONLY the rest on - so no part is ignored and none is run twice."""
         local = Skills.run_local(text, self)
         if local is not None:
-            return local
+            rest = local.extra.pop("rest", None)
+            if not rest:
+                return local
+            parts = [local]
+            for p in rest:
+                try:
+                    parts.append(self._route(p))
+                except LLM.LLMError as e:
+                    parts.append(Result.error(f"I couldn't work out '{p}': {e.user_message}"))
+            return Automation.combine(parts)
         from Backend.Model import FirstLayerDMM
         decisions = FirstLayerDMM(text, Chatbot.recent(8), self._world())
         log.info("decision: %s", decisions)
@@ -280,7 +304,7 @@ class Engine(QObject):
     def _world(self):
         return Context.block(self.scheduler, self.dialog)
 
-    def _execute(self, decisions, original) -> Result:
+    def _execute(self, decisions, original, allow_chat=True) -> Result:
         results, general, realtime = [], [], []
         for d in decisions:
             low = d.lower()
@@ -323,28 +347,29 @@ class Engine(QObject):
             except Exception as e:
                 log.exception("executor failed for %s", d)
                 results.append(Result.error(f"I couldn't complete '{d}': {str(e)[:100]}"))
-        if general or realtime:
+        if (general or realtime) and allow_chat:
             q = " and ".join(general + realtime) or original
-            card = None
-            if realtime:
-                from Backend.RealtimeSearchEngine import RealtimeSearchEngine
-                ans, icon = RealtimeSearchEngine(q), "globe"
-                src = getattr(RealtimeSearchEngine, "sources", [])
-                if src:
-                    card = {"type": "browse", "title": "Sources", "subtitle": "Tap a source to open it", "icon": "link", "url": "",
-                            "links": [{"title": t, "url": u} for t, u in src[:3]]}
-            else:
-                org = Organizer.handle(Util.strip_wake(original), self) if Organizer.related(original) else None
-                if org is not None:                         # safety net: notes / reminders never go to the chat AI blindly
-                    results.append(org)
-                    ans = None
+            try:
+                if realtime:
+                    from Backend.RealtimeSearchEngine import RealtimeSearchEngine
+                    ans = RealtimeSearchEngine(q)
+                    card = None
+                    src = getattr(RealtimeSearchEngine, "sources", [])
+                    if src:
+                        card = {"type": "browse", "title": "Sources", "subtitle": "Tap a source to open it", "icon": "link", "url": "",
+                                "links": [{"title": t, "url": u} for t, u in src[:3]]}
+                    results.append(Result(ans, icon="globe", kind="chat", card=card))
                 else:
-                    ans, icon = self._chat(q), "message-circle"
-            if ans is not None:
-                results.append(Result(ans, icon=icon, kind="chat", card=card))
+                    org = Organizer.handle(Util.strip_wake(original), self) if Organizer.related(original) else None
+                    # safety net: notes / reminders never go to the chat AI blindly
+                    results.append(org if org is not None else self._chat(q, original))
+            except LLM.LLMError as e:
+                if not results:
+                    raise
+                results.append(Result.error(f"I did the rest, but couldn't answer the other part: {e.user_message}"))   # keep what already happened
         if not results:
             org = Organizer.handle(Util.strip_wake(original), self) if Organizer.related(original) else None
-            return org or Result(self._chat(original), icon="message-circle", kind="chat")
+            return org or (self._chat(original, original) if allow_chat else Result("I couldn't work out what to do with that.", ok=False, icon="help-circle", kind="chat"))
         if len(results) == 1:
             return results[0]
         chat = [r for r in results if r.kind == "chat"]
@@ -354,13 +379,29 @@ class Engine(QObject):
         return Result(" ".join([r.text for r in acts] + [r.text for r in chat]), ok=all(r.ok for r in results), icon=main.icon,
                       card=card, kind="chat" if chat else "action")
 
-    def _chat(self, q) -> str:
-        """Ask the chat AI with the live picture of the world in view, and never let it claim an action it can't have done."""
+    def _chat(self, q, original) -> Result:
+        """Ask the chat AI with the live picture of the world in view. The chat AI only TALKS: if its answer claims it did something
+        ("Opening GTA V. Enjoy.") that is false, so instead the message is re-read as a command and really executed - and if there is
+        nothing to execute, the user is told honestly that nothing happened."""
         ans = Chatbot.ChatBot(q, self._world())
         if Context.claims_action(ans):
-            log.info("chat answer claimed an action it can't have done; replaced: %r", ans[:100])
-            return Context.HONEST_FALLBACK
-        return ans
+            log.info("chat answer claimed an action it can't have done: %r", ans[:100])
+            acted = self._act_instead(original)
+            if acted is not None:
+                return acted
+            return Result(Context.HONEST_FALLBACK, ok=False, icon="help-circle", kind="chat")
+        return Result(ans, icon="message-circle", kind="chat")
+
+    def _act_instead(self, original):
+        from Backend.Model import FirstLayerDMM
+        try:
+            intents = FirstLayerDMM(original, Chatbot.recent(8), self._world(), force_action=True)
+        except LLM.LLMError:
+            return None
+        if not intents or any(Safety.is_blocked_command(d) for d in intents):
+            return None
+        log.info("re-read as a command: %s", intents)
+        return self._execute(intents, original, allow_chat=False)
 
     # ------------------------------------------------------------ delivery
     def _deliver(self, result: Result, source: str):

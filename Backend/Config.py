@@ -25,7 +25,7 @@ ICON_DIR = ROOT / "Frontend" / "Icons"
 GRAPHICS_DIR = ROOT / "Frontend" / "Graphics"
 VOICE_DIR = ROOT / "Frontend" / "Voice"
 
-for _d in (DATA_DIR, CHATLOG_PATH.parent, NOTES_DIR, CONTENT_DIR, LOG_DIR, SOUND_DIR / "replies", SOUND_DIR / "reminders"):
+for _d in (DATA_DIR, CHATLOG_PATH.parent, NOTES_DIR, CONTENT_DIR, LOG_DIR, DATA_DIR / "Images", SOUND_DIR / "replies", SOUND_DIR / "reminders"):
     _d.mkdir(parents=True, exist_ok=True)
 
 DEFAULTS = {

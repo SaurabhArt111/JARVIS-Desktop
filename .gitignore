@@ -26,3 +26,9 @@ Thumbs.db
 # Runtime data
 Data/Logs/
 Data/speech.mp3
+
+# Temporary / recovery files
+*.tmp
+*.corrupt-*
+.pytest_cache/
+.mypy_cache/

@@ -41,6 +41,13 @@ VERBS = ("switch to", "use", "turn", "open", "launch", "start", "close", "switch
          "search", "google", "youtube", "read", "calculate", "put", "bring", "hide", "pull", "jump", "make", "put")
 
 
+_FILLER = r"(?:(?:well|so|ok|okay|alright|actually|hmm+|umm*|yeah|yes|right|then|anyway|now)[,.\s]+)*"
+_PLAN = (r"(?:i(?:'m| am| will|'ll)?\s*)?(?:(?:plann?ing|going|about|gonna|thinking|trying|ready|willing|plan|want|wanna|need|have|got|gotta|would like|feel like|in the mood|wish)"
+         r"\s*(?:to|for|of)?\s*)+|let'?s\s+|lets\s+|time to\s+|time for me to\s+|i(?:'ll| will)\s+")
+_INTENT = re.compile(rf"^{_FILLER}(?:{_PLAN})(?P<verb>play|open|launch|start|run|watch|use|listen to|check out|check|try|fire up|load|go to)\s+(?P<obj>.+?)"
+                     r"(?:\s+(?:now|today|right now|real quick|tonight|later|for a bit|for a while|please|jarvis))*[.!?\s]*$", re.I)
+
+
 # ------------------------------------------------------------------ helpers
 def _strip(text):
     return Util.strip_wake(text).lower()
@@ -210,6 +217,16 @@ def _one(t, ctx, raw=None):
     if re.search(r"\b(what(?:'s| is) (?:the )?(?:today'?s )?date|what day is (?:it|today)|today'?s date)\b", t):
         n = dt.datetime.now()
         return Result(f"Today is {n.strftime('%A, %d %B %Y')}.", icon="calendar", card={"type": "info", "title": n.strftime("%A"), "subtitle": n.strftime("%d %B %Y"), "icon": "calendar"})
+
+    # ---- "I'm going to play GTA V now", "let's open youtube", "I wanna watch netflix": what the user ANNOUNCES is a request to do it
+    m = _INTENT.match(t)
+    if m:
+        verb = m.group("verb")
+        obj = re.sub(r"^(?:the|my|a|some)\s+", "", m.group("obj").strip(" .!?,"))
+        if verb == "listen to":
+            return None if obj in ("music", "songs", "some music", "something", "a song", "song") else Automation.play(obj)
+        if obj and Automation.resolves(obj):             # only when it names something real - "I want to play with my dog" is just talk
+            return Automation.open_app(obj)
 
     # ---- greetings ("hello", "good morning", "good night") - answered by the clock, not by the AI
     g = Greeting.reply_to(t)
@@ -551,7 +568,56 @@ def _one(t, ctx, raw=None):
     return None
 
 
-_SPLIT = re.compile(r"\s*(?:,\s*and then|\band then\b|\bthen\b|\band\b|,)\s+", re.I)
+def _verb_re():
+    alts = []
+    for v in sorted(set(VERBS), key=len, reverse=True):
+        alts.append(re.escape(v) + (r"\w*" if v in ("minimi", "maximi") else r"\b"))
+    return re.compile(r"^(?:" + "|".join(alts) + ")", re.I)
+
+
+_VERB_RE = _verb_re()
+_SEP = re.compile(r"(\s*(?:,\s*and then|,\s*then|\band then\b|\bthen\b|\band also\b|\balso\b|\bplus\b|;|&|\band\b|,)\s+)", re.I)
+_STRONG = re.compile(r"then|also|plus|;", re.I)
+_FREE_TEXT = re.compile(r"^(?:remind|make a note|take a note|add a note|add a reminder|set a reminder|note\b|remember|search|google|youtube|play|write|tell|what|who|how|why|"
+                        r"calculate|type|send|message|text\b|whatsapp|telegram)", re.I)
+_OBJECT_VERBS = {"open", "launch", "start", "run", "close", "quit", "exit", "minimize", "minimise", "maximize", "maximise", "restore", "focus", "hide"}
+
+
+def _window_exists(name):
+    try:
+        return bool(Automation.IS_WIN and WC.find_window(Automation._clean_app(name)))
+    except Exception:
+        return False
+
+
+def split_commands(raw):
+    """Split "open chrome and spotify, then set volume to 30 and brightness to 50" into separate commands.
+    A piece starts a new command only if it really is one (starts with a command word, or - after open/close/... - names something real,
+    or is "volume/brightness ..." after "set"). Anything else stays with the command before it, so "make a note buy milk and eggs",
+    "play simon and garfunkel" and "open tom and jerry" are never cut in half."""
+    pieces = _SEP.split(raw)
+    if len(pieces) < 3:
+        return [raw.strip()]
+    parts = [pieces[0].strip()]
+    for sep, nxt in zip(pieces[1::2], pieces[2::2]):
+        nxt = nxt.strip()
+        if not nxt:
+            continue
+        cur = parts[-1]
+        if _FREE_TEXT.match(cur) and not _STRONG.search(sep):
+            parts[-1] = cur + sep + nxt                       # the rest belongs to the note / search / song name
+            continue
+        if _VERB_RE.match(nxt):
+            parts.append(nxt)
+            continue
+        verb = cur.split()[0].lower() if cur.split() else ""
+        if verb in _OBJECT_VERBS and (Automation.resolves(nxt) or (verb not in ("open", "launch", "start", "run") and _window_exists(nxt))):
+            parts.append(f"{verb} {nxt}")                     # "open chrome and spotify" -> "open spotify"
+        elif verb == "set" and re.match(r"(?:the\s+)?(?:volume|brightness)\b", nxt, re.I):
+            parts.append("set " + nxt)                        # "set volume to 30 and brightness to 50"
+        else:
+            parts[-1] = cur + sep + nxt
+    return parts
 
 
 def run_local(text, ctx):
@@ -563,18 +629,20 @@ def run_local(text, ctx):
     t = raw.lower()
     if not t:
         return None
-    parts_raw = [p.strip() for p in _SPLIT.split(raw) if p.strip()]
-    parts = [p.lower() for p in parts_raw]
-    if len(parts) >= 2 and all(p.startswith(VERBS) for p in parts):
-        results = []
-        for p, pr in zip(parts, parts_raw):
-            r = _one(p, ctx, pr)
+    parts_raw = split_commands(raw)
+    if len(parts_raw) >= 2:
+        results, rest = [], []
+        for i, pr in enumerate(parts_raw):
+            r = _one(pr.lower(), ctx, pr)
             if r is None:
-                results = None
+                rest = parts_raw[i:]                          # this part and the ones after it are for the AI - nothing already done is repeated
                 break
             results.append(r)
-        if results:
-            ok = all(r.ok for r in results)
-            return Result(" ".join(r.text for r in results), ok=ok, icon=results[-1].icon, card=results[-1].card,
-                          extra=results[-1].extra)
+        if not results:
+            return None                                       # the first part isn't local: the AI router reads the whole sentence
+        merged = Automation.combine(results)
+        merged.extra = dict(merged.extra)
+        if rest:
+            merged.extra["rest"] = rest
+        return merged
     return _one(t, ctx, raw)

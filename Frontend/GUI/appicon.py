@@ -164,7 +164,7 @@ def resolved_style(style=None) -> str:
         style = (Config.get("OrbStyle", "Glass") or "Glass").title()
     if style == "Custom" and not (custom_path().is_file()):
         style = "Glass"
-    if style == "Classic" and not (GRAPHICS_DIR / "Jarvis.png").is_file():
+    if style == "Classic" and not (GRAPHICS_DIR / "Jarvis_classic.png").is_file():
         style = "Glass"
     return style if style in _ORB_FN or style in ("Classic", "Custom") else "Glass"
 
@@ -195,7 +195,7 @@ def render(style=None, shape=None, size=_BASE) -> QImage:
             p.drawImage(QRectF(S * 0.02, S * 0.02, S * 0.96, S * 0.96), _square_crop(src))
             p.setClipping(False)
         elif style == "Classic":                                      # the original icon, clipped to the chosen shape
-            src = QImage(str(GRAPHICS_DIR / "Jarvis.png"))
+            src = QImage(str(GRAPHICS_DIR / "Jarvis_classic.png"))
             p.setClipPath(_shape_path(S, shape, 0.02))
             p.drawImage(QRectF(S * 0.02, S * 0.02, S * 0.96, S * 0.96), src)
             p.setClipping(False)

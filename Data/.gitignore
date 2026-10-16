@@ -1,13 +1,30 @@
 # Local runtime state
 *.data
+*.tmp
 
-# Private conversation history
+# Private conversation history, notes, reminders and generated files.
+# Each folder keeps an empty .keep file so it still exists in a fresh clone.
 ChatLog/*
+!ChatLog/.keep
 Content/*
+!Content/.keep
 Images/*
+!Images/.keep
 Reports/*
+!Reports/.keep
 Logs/*
+!Logs/.keep
 Notes/*
-Sound/*
+!Notes/.keep
 Icons/*
+!Icons/.keep
+
+# Generated speech (the two folders are kept)
+Sound/replies/*
+Sound/reminders/*
+!Sound/replies/.keep
+!Sound/reminders/.keep
+
+# Reminders (and the backup Jarvis makes if the file is ever damaged)
 reminders.json
+reminders.json.corrupt-*

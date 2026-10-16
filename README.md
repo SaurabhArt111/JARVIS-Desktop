@@ -33,6 +33,20 @@ and while a desktop shortcut is created.
 original), or **your own image**. Round or rounded-square, applied instantly to the window, taskbar, tray and title bar. "Create desktop shortcut"
 makes a Jarvis shortcut with the icon (`Data/Icons/app_icon.ico`).
 
+**Second round of fixes**
+
+- **Saying what you're about to do now does it.** "Well planning to play GTA V now", "let's play minecraft", "I'm going to watch YouTube" open the game / app / site instead of
+  getting a chatty reply. "Play GTA V" starts the game (not a YouTube search) when it is installed. Games are found in **Steam** (all library drives), the **Epic** launcher,
+  Start Menu / Desktop shortcuts and `.url` launchers, with abbreviations ("gta v", "gta 5", "cs2", "cod", "mc") and roman/number spellings handled.
+- **The chat AI can no longer pretend.** If a chat answer says "Opening X" / "I've opened/set ..." it did nothing, so Jarvis now re-reads your message as a command and really runs it;
+  if there's nothing to run, it says so honestly.
+- **Several commands in one sentence all run.** "open chrome and spotify", "open chrome, spotify and notepad", "set volume to 30 and brightness to 50", "mute and take a screenshot".
+  Names that contain "and" (Tom and Jerry, Simon and Garfunkel) and notes ("buy milk and eggs") are never cut in half. An installed app now beats a website of the same name
+  (Spotify, WhatsApp, Telegram). If one part of a mixed request fails or is for the AI, the other parts still happen and are reported - and nothing runs twice.
+- **Wake-up and greeting are written to the chat log** (saying just "Jarvis" is logged with the reply), so the AI remembers what it just said (e.g. "Winding down, or still working?").
+- `Data/.gitignore` updated (notes, reminders, icons, generated speech and recovery files stay private; empty `.keep` files keep the folders). **Data/ was cleared** - chat, logs, notes,
+  reminders and generated sound are gone, so Jarvis starts fresh.
+
 **Bugs fixed along the way** - chat history was sent to Groq with an extra `ts` field, which Groq rejects (HTTP 400), so chat kept falling back;
 reminders could be saved as junk text such as "14 of" or "of ."; a timer could crash after a theme change (`QLabel has been deleted`).
 

@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import webbrowser
 from pathlib import Path
@@ -213,7 +214,48 @@ def open_with(target: str, app_name: str, kind: str, found) -> Result:
     return Result(f"Opening {f.name} in {shown}.", icon="external-link", card={"type": "info", "title": f.name, "subtitle": f"in {shown}", "icon": "external-link"})
 
 
+def resolves(name: str) -> bool:
+    """True when `name` clearly names something Jarvis can open: a website, a browser, a system app, an installed app or game."""
+    n = (name or "").strip()
+    if not n:
+        return False
+    if split_with(n) or _site_url(n):
+        return True
+    kind, _ = resolve_app_name(n)
+    return bool(kind)
+
+
+_CONNECT = re.compile(r"\s*(?:,|&|;|\band then\b|\bthen\b|\band also\b|\balso\b|\bplus\b|\band\b)\s+", re.I)
+
+
+def split_targets(text: str, check=None):
+    """'chrome and spotify' -> ['chrome', 'spotify'] - but ONLY when every piece is really something we can open (so
+    'tom and jerry' stays one name). Returns [text] when it is not a list."""
+    parts = [p.strip(" ,") for p in _CONNECT.split(text.strip()) if p.strip(" ,")]
+    check = check or resolves
+    if len(parts) > 1 and all(check(p) for p in parts):
+        whole, sc = Apps.resolve(text) if not split_with(text) else (None, 0)
+        if not (whole and sc >= 0.9):                    # the whole phrase is itself an app name -> not a list
+            return parts
+    return [text]
+
+
+def combine(results) -> Result:
+    """Several results -> one: every part reports, nothing is silently dropped."""
+    if len(results) == 1:
+        return results[0]
+    last = results[-1]
+    return Result(" ".join(r.text for r in results), ok=all(r.ok for r in results), icon=last.icon, card=last.card, extra=dict(last.extra))
+
+
 def open_app(name: str) -> Result:
+    targets = split_targets(name)                        # "chrome and spotify" -> opens BOTH
+    if len(targets) > 1:
+        out = []
+        for t in targets:
+            out.append(open_app(t))
+            time.sleep(0.4)
+        return combine(out)
     sw = split_with(name)                                # "youtube on brave browser" / "report.pdf in notepad"
     if sw:
         return open_with(*sw)
@@ -238,8 +280,10 @@ def open_app(name: str) -> Result:
                           card={"type": "window", "title": w.title, "display": w.monitor, "verb": "Switched to"})
     # 2) known website / URL -> browser card (choose the browser right in the island)
     if app in SITES:
-        return browse(app.title(), SITES[app], f"Opening {app.title()}.", "globe")
-    if re.match(r"^[\w-]+(\.[\w-]+)*\.(com|in|org|net|io|dev|ai|co|app|edu|gov)(/\S*)?$", app):
+        installed, isc = Apps.resolve(app)               # Spotify / WhatsApp / Telegram installed? the app beats the website
+        if not (installed and isc >= 0.95):
+            return browse(app.title(), SITES[app], f"Opening {app.title()}.", "globe")
+    elif re.match(r"^[\w-]+(\.[\w-]+)*\.(com|in|org|net|io|dev|ai|co|app|edu|gov)(/\S*)?$", app):
         return browse(app, "https://" + app, f"Opening {app}.", "globe")
     # 3) Windows built-ins launch instantly (AppOpener can take several seconds)
     if IS_WIN and app in _SYSTEM_APPS:
@@ -254,6 +298,10 @@ def open_app(name: str) -> Result:
         ok, msg = Apps.launch(entry)
         if not ok:
             return Result.error(msg, icon="alert-triangle")
+        if entry.get("game"):                            # games start through their launcher and take a while: say so, don't wait
+            via = "" if entry["game"] == "shortcut" else f" through {entry['game']}"
+            return Result(f"Launching {entry['name']}{via}. Games can take a minute to load.", icon="play-circle",
+                          card={"type": "info", "title": f"Launching {entry['name']}", "subtitle": f"Starting{via}…", "icon": "loader"})
         w = WC.wait_for_window(entry["name"], 3.0) if IS_WIN else None
         if w:
             return Result(f"Opening {entry['name']}.", icon="external-link",
@@ -272,6 +320,9 @@ def open_app(name: str) -> Result:
 
 
 def close_app(name: str) -> Result:
+    targets = split_targets(name, check=lambda p: resolves(p) or bool(IS_WIN and WC.find_window(_clean_app(p))))
+    if len(targets) > 1:                                 # "close chrome and spotify"
+        return combine([close_app(t) for t in targets])
     """Politely ask an app's window to close (WM_CLOSE). Unsaved work is protected by the app itself."""
     if not IS_WIN:
         return Result.error(WC.UNSUPPORTED)
@@ -323,16 +374,16 @@ def play(query: str) -> Result:
     """Play a song / video.  'play faded', 'play faded on youtube', 'play faded on brave', 'play faded on spotify'.
     Whatever is already playing is paused first (or its YouTube tab is reused), so two things never play at once."""
     query = (query or "").strip()
-    browser, spotify = None, False
+    browser, spotify, explicit = None, False, False
     for _ in range(2):                                            # "... on youtube on brave"
         m = _PLAY_WHERE.match(query)
         if not m:
             break
         w = m.group("where").strip().lower()
         if w in ("youtube", "you tube", "yt", "youtube music"):
-            query = m.group("q").strip()
+            query, explicit = m.group("q").strip(), True
         elif w == "spotify":
-            query, spotify = m.group("q").strip(), True
+            query, spotify, explicit = m.group("q").strip(), True, True
         else:
             kind, found = resolve_app_name(w)
             if kind != "browser":
@@ -340,10 +391,14 @@ def play(query: str) -> Result:
             if found.get("missing"):
                 have = ", ".join(b["name"] for b in Browsers.list_browsers()) or "none found"
                 return Result.error(f"{found['name']} doesn't seem to be installed on this PC. Browsers I can see: {have}.", icon="globe")
-            browser, query = found, m.group("q").strip()
+            browser, query, explicit = found, m.group("q").strip(), True
     query = re.sub(r"^(?:the\s+)?(?:song|music|video|track)\s+", "", query, flags=re.I).strip()
     if not query:
         return Result.error("What should I play?", icon="play-circle")
+    if not explicit:                                              # "play GTA V" / "play minecraft" = start the game, not a YouTube search
+        entry, sc = Apps.resolve(query)
+        if entry and (sc >= 0.9 or (entry.get("game") and sc >= 0.86)):
+            return open_app(query)
 
     note = ""
     if spotify:

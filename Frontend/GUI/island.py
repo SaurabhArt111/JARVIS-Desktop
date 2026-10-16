@@ -424,7 +424,7 @@ class DynamicIsland(QWidget):
                 g.set_level(v)
 
     def _on_result(self, result):
-        if self.enabled:
+        if self.enabled and not result.extra.get("quiet"):
             self.show_result(result)
 
     def _on_event(self, ev):

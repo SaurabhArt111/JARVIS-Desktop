@@ -52,8 +52,18 @@ def _load():
 
 
 def _wire(msgs):
-    """What providers may see: role + content only (no timestamps or other fields)."""
-    return [{"role": m["role"], "content": str(m.get("content", ""))} for m in msgs if m.get("content")]
+    """What providers may see: role + content only (no timestamps or other fields). Neighbouring messages from the same side
+    (e.g. the greeting followed by another Jarvis line) are merged, because some providers insist on alternating roles."""
+    out = []
+    for m in msgs:
+        role, content = m.get("role"), str(m.get("content", "")).strip()
+        if role not in ("user", "assistant") or not content:
+            continue
+        if out and out[-1]["role"] == role:
+            out[-1]["content"] += "\n" + content
+        else:
+            out.append({"role": role, "content": content})
+    return out
 
 
 def history():
@@ -89,7 +99,9 @@ def system_prompt(world: str = "") -> str:
         "- Speak naturally; the reply may be read aloud. Address the user as 'Sir' only occasionally.\n"
         "- Reply in English even if the input is in another language.\n"
         "- You are one part of a larger assistant. Other parts (not you) run the commands; you only talk. \n"
-        "- Never claim to have done something. You did not add, save, move or schedule anything in this reply.\n"
+        "- Never claim to have done something. You did not open, launch, play, close, mute, add, save, move or schedule anything in this reply - \n"
+        "  so never write \"Opening X\", \"Launching X\", \"Playing X\" or \"I've set ...\". If the user says what they are about to do, answer like a person, and \n"
+        "  tell them to say the command (for example: \"Say 'open GTA V' and I'll start it.\").\n"
         "- You CANNOT delete, erase, uninstall or remove files, folders, apps, history or data. If asked, "
         "politely say that capability is disabled.\n"
         "- No medical, legal or financial advice beyond general information.\n"

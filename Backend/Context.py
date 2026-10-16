@@ -25,6 +25,7 @@ CAPABILITIES = """What this assistant (Jarvis) can really do - all of it is done
 
 RULES = """Rules for answering:
 - The STATE section is the truth. If the user asks about their notes, reminders or timers, answer ONLY from it. If it says none, say there are none. Never invent items.
+- You can not DO anything from inside a chat reply - not open, launch, play, close, mute, set, send, add, save or move anything. Never say "Opening X", "Launching X", "Playing X" or "I've opened/set/added ...": the commands are run by other parts of the assistant, and if you say it, the user believes it happened when it did not. If the user announces something they are about to do (a game, an app, a song), ask or tell them to say the command, e.g. "open GTA V".
 - You can not change notes or reminders from inside a chat reply. Never say you added, saved, set, moved or rescheduled something. If the user wants that, tell them the short phrase to say, e.g. "remind me to call mom at 5 pm" or "make a note buy milk".
 - Notes and reminders DO exist in this assistant. Never say you don't know about them."""
 
@@ -70,12 +71,25 @@ _CLAIM = re.compile(
     r"\b(?:i(?:'ve| have| had|'ll| will)?\s+(?:just\s+|now\s+|already\s+)?(?:added|created|set|scheduled|rescheduled|updated|saved|noted|moved|changed|edited|marked|cancell?ed|booked)\b[^.\n]{0,80}\b(?:reminders?|notes?|alarms?|timers?|schedule)\b"
     r"|(?:reminders?|notes?|alarms?)\b[^.\n]{0,40}\b(?:has been|have been|is now|was|were)\s+(?:added|set|created|saved|updated|rescheduled|moved|scheduled))", re.I)
 
+# "Opening GTA V. Enjoy."  /  "Sure, launching Spotify."  /  "I've opened Chrome for you."  - a chat answer saying it did something to the computer
+_DONE = re.compile(
+    r"\bi(?:'ve| have|'m| am|'ll| will)\s+(?:just\s+|now\s+|already\s+|currently\s+)?(?:opened|opening|launched|launching|started|starting|closed|closing|muted|muting|unmuted|locked|locking|"
+    r"played|playing|turned|turning|switched|switching|sent|sending|ran|running|taken|taking|minimi[sz]ed|minimi[sz]ing|maximi[sz]ed|maximi[sz]ing|searched|searching)\b", re.I)
+_DOING = re.compile(
+    r"^\W*(?:(?:sure|okay|ok|alright|certainly|of course|got it|right away|absolutely|done|yes|yep)[,!.\s]+)*"
+    r"(?:opening|launching|starting|closing|playing|muting|unmuting|locking|turning|switching|setting|sending|running|taking|minimi[sz]ing|maximi[sz]ing|searching|"
+    r"opened|launched|closed|muted|unmuted|locked|switched|started)\b", re.I)
+_TALK = re.compile(r"\b(?:is|are|was|were|can|could|helps?|requires?|means?|makes?|would|should|may|might|usually|often)\b", re.I)
+
 
 def claims_action(answer: str) -> bool:
-    """True when a chat answer says it changed a note / reminder (the chat AI cannot do that, so the claim would be false)."""
-    return bool(_CLAIM.search(answer or ""))
+    """True when a chat answer says it changed a note / reminder OR did something on the computer (opened, launched, played, muted ...).
+    The chat AI can do none of that, so such a claim is false."""
+    a = (answer or "").strip()
+    if _CLAIM.search(a) or _DONE.search(a):
+        return True
+    return len(a) <= 100 and bool(_DOING.match(a)) and not _TALK.search(a)     # short "Opening GTA V. Enjoy." - but not "Playing the piano is relaxing."
 
 
-HONEST_FALLBACK = ("I haven't added or changed anything - I can't do that from a chat answer. "
-                   "For a reminder say 'remind me to ... at 5 pm'; for a note say 'make a note ...'; "
-                   "to change one say 'reschedule it to 6 pm' or 'edit my last note to ...'.")
+HONEST_FALLBACK = ("I haven't actually done that - I can't change anything from a chat answer, and nothing was opened or changed. "
+                   "Tell me as a command: 'open GTA V', 'play faded', 'remind me to call mom at 5 pm', 'make a note ...'.")

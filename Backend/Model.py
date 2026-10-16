@@ -42,7 +42,10 @@ Rules: several tasks -> several intents. If unsure -> general followed by the us
 Questions about the user's OWN reminders, notes or timers ("what's my reminder", "what's on my notes", "do I have any reminders") are
 never general or realtime: they are `reminder` / `note` - the assistant has real notes and reminders and answers from them.
 Short follow-ups ("reschedule it", "make it 5 am", "the second one", "yes") refer to the conversation shown below: keep the same intent that conversation was about.
-"open <site or file> on/in <app or browser>" is ONE open intent: keep the whole phrase (open youtube on brave browser)."""
+"open <site or file> on/in <app or browser>" is ONE open intent: keep the whole phrase (open youtube on brave browser).
+THE USER NEVER JUST CHATS ABOUT WHAT HE IS ABOUT TO DO. A statement of what he is going to do with an app, game, site or song - "planning to play GTA V now",
+"I'm going to watch YouTube", "let's play minecraft", "I want to listen to faded", "time to open spotify" - is a COMMAND: output open / play for it, never general.
+Several apps in one sentence ("open chrome and spotify") are several open intents - one per app, none dropped."""
 
 _FEWSHOT = [
     ("open chrome and tell me about mahatma gandhi", "open chrome, general tell me about mahatma gandhi"),
@@ -64,6 +67,14 @@ _FEWSHOT = [
     ("message to rishabh where are you", "send message rishabh where are you"),
     ("open youtube on brave browser", "open youtube on brave browser"),
     ("adjust the volume", "control adjust the volume"),
+    ("well planning to play GTA V now", "open gta v"),
+    ("i'm going to watch youtube", "open youtube"),
+    ("let's play minecraft", "open minecraft"),
+    ("i want to listen to faded", "play faded"),
+    ("open chrome and spotify", "open chrome, open spotify"),
+    ("open notepad, calculator and paint", "open notepad, open calculator, open paint"),
+    ("open chrome and play faded", "open chrome, play faded"),
+    ("mute the volume and take a screenshot", "system mute the volume, system take a screenshot"),
 ]
 
 
@@ -73,7 +84,11 @@ def _sanitize(decisions, prompt):
         d = re.sub(r"^(notes|reminders)\b", lambda m: m.group(1)[:-1], d.strip(), flags=re.I)      # "notes what's ..." -> "note what's ..."
         low = d.lower()
         head = next((f for f in sorted(funcs, key=len, reverse=True) if low.startswith(f)), None)
-        if not head:
+        if not head:                                          # e.g. "open chrome, spotify": keep "spotify" instead of losing it
+            if out and out[-1].split()[0] in ("open", "close"):
+                out[-1] += f" and {d}"
+            elif d:
+                out.append(f"general {d}")
             continue
         rest = d[len(head):].strip(" :-")
         rest = re.sub(r"^[\"'`]+|[\"'`]+$", "", rest).strip()
@@ -96,18 +111,27 @@ def _history_block(history):
     return "\n\nConversation so far (oldest first):\n" + "\n".join(lines)
 
 
-def FirstLayerDMM(prompt: str, history=None, world: str = ""):
+FORCE_ACTION = """
+THIS MESSAGE WAS ALREADY MISHANDLED AS PLAIN CHAT. Assume the user wants something DONE on the computer (open / launch / play / close / set / remind / note ...).
+Output ONLY executable intents - never general or realtime. If nothing can be done for this message, output exactly: none"""
+
+
+def FirstLayerDMM(prompt: str, history=None, world: str = "", force_action: bool = False):
     """Return a list of intent strings. Raises LLM.LLMError if no AI is reachable.
     `history` = Chatbot.recent(); `world` = Context.block(...)  (what Jarvis can do + live notes/reminders/timers)."""
     shots = []
     for u, a in _FEWSHOT:
         shots += [{"role": "user", "content": u}, {"role": "assistant", "content": a}]
-    system = preamble + (("\n\n" + world) if world else "") + _history_block(history)
+    system = preamble + (("\n\n" + world) if world else "") + _history_block(history) + (FORCE_ACTION if force_action else "")
     raw = LLM.chat([{"role": "system", "content": system}] + shots + [{"role": "user", "content": prompt}],
                    temperature=0.0, max_tokens=400, role="decision")
     raw = raw.replace("\n", " ").strip().strip("`")
+    if force_action and re.match(r"^\W*none\b", raw, re.I):
+        return []
     parts = [p.strip() for p in _SPLIT.split(raw) if p.strip()]
     out = _sanitize(parts, prompt)
+    if force_action:
+        return [d for d in out if not d.lower().startswith(("general", "realtime"))]
     if not out:
         log.info("DMM gave no usable intents for %r -> %r", prompt, raw)
         out = [f"general {prompt}"]
