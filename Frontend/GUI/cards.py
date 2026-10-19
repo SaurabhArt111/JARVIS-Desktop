@@ -7,7 +7,7 @@ import time
 import uuid
 from urllib.parse import urlparse
 
-from PyQt5.QtCore import (QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, pyqtProperty, pyqtSignal)
+from PyQt5.QtCore import (QEasingCurve, QObject, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, pyqtProperty, pyqtSignal)
 from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradient
 from PyQt5.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QVBoxLayout, QWidget)
 
@@ -528,12 +528,157 @@ class BrowseCard(QWidget):
 
 
 # ===================================================================== builder
-def build(card: dict, parent=None, pal=None, auto=True) -> QWidget:
+# ================================================================================ generated images
+class _ImageBus(QObject):
+    """Image jobs report from a worker thread; this turns every event into a Qt signal for whichever cards are on screen."""
+    event = pyqtSignal(dict)
+
+
+_img_bus = None
+
+
+def image_bus() -> _ImageBus:
+    global _img_bus
+    if _img_bus is None:
+        from Backend import ImageGeneration
+        _img_bus = _ImageBus()
+        ImageGeneration.listeners.append(_img_bus.event.emit)
+    return _img_bus
+
+
+class ImageCard(QWidget):
+    """A picture being made (the dot-matrix animation) and then shown (dots dissolve into it). Follows its job live."""
+    finished = pyqtSignal(str)
+
+    def __init__(self, card, pal, side=264):
+        super().__init__()
+        from Backend import ImageGeneration as IG
+        from .dotmatrix import DotMatrix
+        self.pal, self.card, self.job = _P(pal), card, card.get("job")
+        self.paths = list(card.get("paths") or [])
+        self.cur = 0
+        v = QVBoxLayout(self); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(8)
+        self.dots = DotMatrix(n=26, pal=self.pal, color=self.pal["accent"], caption=True)
+        self.dots.setFixedSize(side, side + 24)
+        self.dots.setCursor(Qt.PointingHandCursor)
+        self.dots.clicked.connect(self._open)
+        v.addWidget(self.dots, 0, Qt.AlignHCenter)
+        self.prompt = _label(card.get("prompt", ""), self.pal, 9, False, "muted", wrap=True)
+        v.addWidget(self.prompt)
+        self.thumbs = QHBoxLayout(); self.thumbs.setSpacing(6)
+        v.addLayout(self.thumbs)
+        self.row = QWidget(); rl = QHBoxLayout(self.row); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(6)
+        for text, ic, tip, fn in (("Open", "image", "Open\nView the picture in your image viewer.", self._open),
+                                  ("Folder", "folder", "Show in folder\nReveal the file in File Explorer.", self._folder),
+                                  ("Copy", "copy", "Copy image\nPut the picture on the clipboard.", self._copy)):
+            b = QPushButton("  " + text); b.setCursor(Qt.PointingHandCursor); b.setIcon(icons.icon(ic, self.pal["text"], 14)); b.setToolTip(tip)
+            b.setStyleSheet(f"QPushButton{{background:{self.pal['panel2']}; color:{self.pal['text']}; border:1px solid {self.pal['border']}; border-radius:13px; padding:5px 11px;}}"
+                            f"QPushButton:hover{{border-color:{self.pal['accent']}; color:{self.pal['accent']};}}")
+            b.clicked.connect(fn); rl.addWidget(b)
+        rl.addStretch()
+        self.row.hide(); v.addWidget(self.row)
+        job = IG.job(self.job) if self.job else None
+        if self.paths:
+            self._show(0, instant=True)
+        elif job and job.status == "done":
+            self.paths = list(job.paths); self._show(0, instant=not card.get("reveal"))
+        elif job and job.status == "error":
+            self.dots.set_error(job.error)
+        else:
+            self.dots.set_caption((job.stage if job else "") or "Dreaming it up…")
+            image_bus().event.connect(self._on_event)
+
+    def _on_event(self, ev):
+        if ev.get("job") != self.job:
+            return
+        t = ev["type"]
+        if t == "image_stage":
+            self.dots.set_caption(ev.get("stage", ""))
+        elif t == "image_partial" and not self.paths:
+            self.paths.append(ev["path"]); self._show(0)
+        elif t == "image_partial":
+            self.paths.append(ev["path"]); self._thumbs()
+        elif t == "image_done":
+            self.paths = list(ev["paths"]); self._thumbs()
+            if not self.dots.has_image():
+                self._show(0)
+            self.finished.emit(ev.get("prompt", ""))
+        elif t == "image_error" and not self.paths:
+            self.dots.set_error(ev.get("error", "That didn't work."))
+            self.finished.emit("")
+
+    def _show(self, i, instant=False):
+        from PyQt5.QtGui import QPixmap
+        self.cur = max(0, min(i, len(self.paths) - 1))
+        pm = QPixmap(self.paths[self.cur])
+        if pm.isNull():
+            self.dots.set_error("I couldn't read the saved picture.")
+            return
+        self.dots.set_caption("")
+        self.dots.reveal(pm, instant=instant)
+        self.row.show()
+        self._thumbs()
+
+    def _thumbs(self):
+        from PyQt5.QtGui import QPixmap
+        while self.thumbs.count():
+            it = self.thumbs.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        if len(self.paths) < 2:
+            return
+        for k, path in enumerate(self.paths):
+            b = QToolButton(); b.setFixedSize(46, 46); b.setCursor(Qt.PointingHandCursor); b.setToolTip(f"Variation {k + 1}")
+            pm = QPixmap(path)
+            if not pm.isNull():
+                from PyQt5.QtGui import QIcon
+                b.setIcon(QIcon(pm.scaled(46, 46, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))); b.setIconSize(QSize(42, 42))
+            b.setStyleSheet(f"QToolButton{{border:2px solid {self.pal['accent'] if k == self.cur else self.pal['border']}; border-radius:10px; background:{self.pal['panel2']};}}")
+            b.clicked.connect(lambda _c, kk=k: self._show(kk, instant=True))
+            self.thumbs.addWidget(b)
+        self.thumbs.addStretch()
+
+    def _file(self):
+        return self.paths[self.cur] if self.paths else None
+
+    def _open(self):
+        import os
+        f = self._file()
+        if f:
+            try:
+                os.startfile(f)
+            except Exception:
+                pass
+
+    def _folder(self):
+        import os
+        import subprocess
+        import sys as _sys
+        f = self._file()
+        if f and _sys.platform == "win32":
+            try:
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(f)])
+            except Exception:
+                pass
+
+    def _copy(self):
+        from PyQt5.QtGui import QGuiApplication, QImage
+        f = self._file()
+        if f:
+            QGuiApplication.clipboard().setImage(QImage(f))
+
+
+def build(card: dict, parent=None, pal=None, auto=True, bare=None) -> QWidget:
     """Return a widget for the card dict, or None."""
     if not card:
         return None
     pal = _P(pal)
     t = card.get("type")
+    if t in ("generating", "images"):
+        return ImageCard(card, pal)
+    if t in ("music", "calendar", "system") or (t == "weather" and card.get("city") is not None):
+        from . import islandwidgets
+        return islandwidgets.build(card, pal, bare=bool(bare))
     if t == "browse":
         return BrowseCard(card, pal, auto)
     if t == "level":

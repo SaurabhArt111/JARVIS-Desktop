@@ -292,7 +292,7 @@ def _h_add_reminder(raw, t, ctx) -> Optional[Result]:
 def _h_list_reminders(raw, t, ctx) -> Optional[Result]:
     if not re.search(r"\breminders?\b", t):
         return None
-    if not re.match(r"^(?:what|whats|what's|which|show|list|tell|read|check|any|do i have|have i|how many|see|give|when|is there|are there|my|the|upcoming|today|next|open)\b", t):
+    if not re.match(r"^(?:what|whats|what's|which|show|list|tell|read|check|any|do i have|have i|how many|see|give|when|is (?:there|their|they're|it)|are (?:there|their)|my|the|upcoming|today|next|open)\b", t):
         return None
     now = dt.datetime.now()
     done = re.search(r"\b(?:done|completed|finished|past|missed|earlier|old|fired|went off)\b", t)
@@ -306,6 +306,15 @@ def _h_list_reminders(raw, t, ctx) -> Optional[Result]:
         items = [r for r in items if dt.datetime.fromisoformat(r["when"]).date() == day]
     label = "today" if day == now.date() else "tomorrow" if day else ""
     kind = "completed" if done else "upcoming"
+    pt = TP.parse(t, now)                                      # "is there any reminder at 3:30 pm today?" -> answer yes / no for THAT time
+    if pt.ok and pt.has_time and not pt.relative and not done:
+        hit = [r for r in items if dt.datetime.fromisoformat(r["when"]).strftime("%H:%M") == pt.when.strftime("%H:%M")]
+        at = pt.when.strftime("%I:%M %p").lstrip("0")
+        if hit:
+            rows = [(r["text"], TP.nice(dt.datetime.fromisoformat(r["when"]), now)) for r in hit[:4]]
+            return Result(f"Yes - {'; '.join(a for a, _ in rows)}, at {at}{(' ' + label) if label else ''}.", icon="bell", kind="chat",
+                          card=_items_card("Reminder", "bell", rows))
+        return Result(f"No, you have no reminder at {at}{(' ' + label) if label else ''}.", icon="bell", kind="chat")
     if not items:
         return Result(f"You have no {kind} reminders{(' for ' + label) if label else ''}." + ("" if done else " Say 'remind me to ... at ...' to add one."),
                       icon="bell", kind="chat")

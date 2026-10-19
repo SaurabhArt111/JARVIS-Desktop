@@ -546,6 +546,9 @@ def _one(t, ctx, raw=None):
         w, err = _target_window(m.group(1))
         if err:
             return err
+        why = WC.close_block_reason(w.hwnd)
+        if why:                                         # terminals, Jarvis itself and Windows system windows are never closed
+            return Result(why, ok=False, icon="shield", kind="blocked")
         WC.close_window(w.hwnd)
         return Result(f"Asked {w.process.replace('.exe', '').title()} to close. It will ask first if you have unsaved work.", icon="x-circle", card=_win_card(w, "Closing"))
     if t in ("close tab", "close this tab"):

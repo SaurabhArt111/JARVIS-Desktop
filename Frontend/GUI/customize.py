@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButt
 from Backend import Config
 from . import appicon, icons, theme
 from .flow import FlowLayout
+from .designer import IslandDesigner, OrbOptionsCard
 from .glass import GlassOrb
 from .settings import Segmented
 from .widgets import AuraOrb, Card, ParticleOrb, ReactorOrb, Spinner
@@ -208,6 +209,11 @@ class CustomizePage(QWidget):
         card.body.addWidget(host)
         col.addWidget(card)
 
+        # ------------------------------------------------ options of the selected orb (Glass bubble / ribbon, Particles background ...)
+        self.orb_opts = OrbOptionsCard()
+        self.orb_opts.set_style((Config.get("OrbStyle", "Glass") or "Glass").capitalize())
+        col.addWidget(self.orb_opts)
+
         # ------------------------------------------------ App icon
         ac = Card("App icon", "image")
         top = QHBoxLayout(); top.setSpacing(16)
@@ -261,20 +267,21 @@ class CustomizePage(QWidget):
         col.addWidget(ac)
         self._icon_previews()
 
-        # ------------------------------------------------ Island
-        ic = Card("Dynamic Island", "maximize")
+        # ------------------------------------------------ Island (shape, idle display, listening look, sizes, collapse time ...)
+        self.island_card = IslandDesigner()
+        self.island_card.changed.connect(self.islandLookChanged.emit)
+        col.addWidget(self.island_card)
+        lk = Card("Island colours", "sun")
         r2 = QHBoxLayout()
         txt = QVBoxLayout(); txt.setSpacing(2)
-        t1 = QLabel("Island look"); t1.setFont(theme.font(10.5, True))
+        t1 = QLabel("Island background"); t1.setFont(theme.font(10.5, True))
         t2 = QLabel("Black is always black, like an iPhone. Theme follows your Light / Dark choice."); t2.setProperty("role", "muted"); t2.setWordWrap(True)
         txt.addWidget(t1); txt.addWidget(t2)
         self.look = Segmented(["Black", "Theme"], Config.get("IslandTheme", "Black") if Config.get("IslandTheme", "Black") in ("Black", "Theme") else "Black")
         self.look.changed.connect(self._look)
         r2.addLayout(txt, 1); r2.addWidget(self.look, 0, Qt.AlignRight | Qt.AlignVCenter)
-        ic.body.addLayout(r2)
-        self.preview = IslandPreview()
-        ic.body.addWidget(self.preview)
-        col.addWidget(ic)
+        lk.body.addLayout(r2)
+        col.addWidget(lk)
 
         # ------------------------------------------------ more
         mc = Card("Theme, accent colour and text size", "sun")
@@ -309,6 +316,8 @@ class CustomizePage(QWidget):
         for t in self.tiles:
             t.set_selected(t.key == key)
         Config.save({"OrbStyle": key})
+        self.orb_opts.set_style(key)
+        self.island_card._show(self.island_card.kinds.value())
         self.orbChosen.emit(key)
         if Config.get("AppIcon", "Orb") == "Orb":
             self._icon_changed()
@@ -368,5 +377,5 @@ class CustomizePage(QWidget):
 
     def _look(self, v):
         Config.save({"IslandTheme": v})
-        self.preview.refresh(); self.preview.update()
+        self.island_card.stage.update()
         self.islandLookChanged.emit()

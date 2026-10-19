@@ -14,7 +14,7 @@ import urllib.parse
 import webbrowser
 from pathlib import Path
 
-from Backend import Apps, Browsers, Config, LLM, Media, WindowControl as WC
+from Backend import Apps, Browsers, Config, LLM, Media, Safety, WindowControl as WC
 from Backend.Config import CONTENT_DIR, log
 from Backend.Result import Result
 
@@ -60,7 +60,7 @@ _SYSTEM_APPS = {
     "explorer": "explorer.exe", "file explorer": "explorer.exe", "files": "explorer.exe", "notepad": "notepad.exe",
     "calculator": "calc.exe", "calc": "calc.exe", "paint": "mspaint.exe", "cmd": "cmd.exe", "command prompt": "cmd.exe",
     "powershell": "powershell.exe", "task manager": "taskmgr.exe", "control panel": "control.exe", "settings": "ms-settings:",
-    "windows settings": "ms-settings:", "snipping tool": "snippingtool.exe", "terminal": "wt.exe", "registry editor": "regedit.exe",
+    "windows settings": "ms-settings:", "snipping tool": "snippingtool.exe", "terminal": "wt.exe",
     "camera": "microsoft.windows.camera:", "clock": "ms-clock:", "store": "ms-windows-store:", "this pc": "explorer.exe",
 }
 
@@ -94,6 +94,8 @@ def find_file(name: str):
     (two folders deep). Read-only."""
     raw = name.strip().strip('"').strip("'")
     p = Path(os.path.expandvars(os.path.expanduser(raw)))
+    if Safety.is_protected_path(str(p)):                     # C:\Windows, System32 ... are never opened or searched
+        return None
     try:
         if p.is_absolute() and p.exists():
             return p
@@ -329,6 +331,9 @@ def close_app(name: str) -> Result:
     w = WC.find_window(_clean_app(name))
     if not w:
         return Result.error(f"I couldn't find an open window for {name}.")
+    why = WC.close_block_reason(w.hwnd)
+    if why:                                             # terminals, Jarvis itself and Windows system windows are never closed
+        return Result(why, ok=False, icon="shield", kind="blocked")
     WC.close_window(w.hwnd)
     return Result(f"Asked {w.process.replace('.exe', '').title()} to close. If it has unsaved work it will ask you first.",
                   icon="x-circle", card={"type": "window", "title": w.title, "display": w.monitor, "verb": "Closing"})
@@ -465,20 +470,15 @@ def write_content(topic: str) -> Result:
 
 # ------------------------------------------------------------------- images
 def generate_image(prompt: str) -> Result:
-    key = Config.get("HuggingFaceAPIKey")
-    if not key:
-        return Result.error("Image generation needs a Hugging Face API key. Add it in Settings.", icon="image")
+    """Legacy entry point (offline command parser). The AI brain uses the `image` tool, which ends up in the same place."""
+    from Backend import ImageGeneration as IG
     prompt = re.sub(r"^generate image\s*(of)?\s*", "", prompt).strip()
-
-    def work():
-        try:
-            from Backend.ImageGeneration import GenerateImages
-            GenerateImages(prompt)
-        except Exception as e:
-            log.warning("image generation failed: %s", e)
-    threading.Thread(target=work, daemon=True).start()
-    return Result(f"Generating images of {prompt}. They'll open when ready.", icon="image",
-                  card={"type": "info", "title": "Generating images", "subtitle": prompt, "icon": "image"})
+    ok, why = IG.available()
+    if not ok:
+        return Result.error(why, icon="image")
+    job = IG.start(prompt)
+    return Result(f"Generating {prompt}. It will appear in the chat and on the island when it's ready.", icon="image",
+                  card={"type": "generating", "prompt": prompt, "job": job.id}, extra={"job": job.id})
 
 
 # ---------------------------------------------------------------- messaging

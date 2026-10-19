@@ -1,9 +1,58 @@
-# JARVIS / NULL - Voice & Text Desktop Assistant (v3)
+# JARVIS / NULL - Voice & Text Desktop Assistant (v4)
 
 Calm light/dark interface, a Siri-style **Dynamic Island**, voice + text control, multi-display window management,
 cloud **and local** AI with automatic fallback. Windows 10/11 is the primary target.
 
-## What's new in this update
+## What's new in v4
+
+**One brain.** Everything you say - typed or spoken - now goes to the chat AI *first*. It fixes speech-recognition slips, decides what you
+meant and calls **tools** (`Backend/Tools.py`: open / close, windows, reminders, notes, timers, music, search, weather, system, messages, calls,
+documents, images, keyboard, calculator, Jarvis itself). One sentence can hold several requests - *"what's on my display, put Chrome and Edge
+side by side, and what do you know about X"* runs the window tools and answers the question in one reply, with one memory. Tools only act and
+report; the AI words the answer and never claims something happened unless a tool confirms it (`Backend/Agent.py`). If no AI is reachable, the
+offline command parser still runs simple commands. Settings > AI > *One brain, many tools* (turn it off to get the older layered routing).
+
+**Fixed from your chat log.** "is their any reminder for 3:30pm today?" is answered from your real reminders (tool `reminder` -> list with a time
+filter; the offline parser handles the typo too). "Which song is playing?" uses Windows' media session (`Backend/NowPlaying.py`: title, artist, app,
+position - Spotify, YouTube, Apple Music, VLC, any browser tab); without the optional `winrt` packages it falls back to window titles. A double
+submit of the same text within 1.5 s is ignored.
+
+**System protection.** Jarvis never closes terminals (cmd, PowerShell, Windows Terminal, conhost, wsl ...), itself or what started it, Windows
+shell/system processes, or anything that lives inside `C:\Windows` / System32 (harmless built-ins like Notepad and Calculator can still be closed).
+It never types or presses keys into a terminal, and never opens, searches or edits anything inside the Windows folder. (`Backend/Safety.py`)
+
+**Audio ducking.** While Jarvis speaks, every other app's sound fades to a chosen level and returns smoothly to *exactly* where it was
+(`Backend/Ducking.py`, Settings > Audio ducking). Apps that start playing mid-sentence are ducked too, Jarvis's own voice is never lowered, replies
+in a row don't make the music pump, and if Jarvis is killed mid-sentence the volumes are restored at the next start.
+
+**Dynamic Island, redesigned** (`Frontend/GUI/island.py`)
+* **Idle:** a floating *pill* or a *notch* attached to the top edge (your design), with a lit dot - or, while music plays, a live **beat wave**
+  that follows the real output loudness. Hover it during music to open the player. Middle-click pauses / resumes. Right-click for a menu.
+* **Tap = chat.** One input line; send and the latest messages appear, the island grows with each new message up to a fixed maximum height (then it
+  scrolls), with a **speaker switch (Jarvis speaks / stays silent)**, *open the full chat* and *close*. It folds back after 3-4 s of inactivity
+  (configurable; never while you type, hover, or Jarvis is working or speaking) and reopens any time - with the recent conversation.
+* **Listening look:** *Bar* (island bar with orb + ribbon) or *Orb* (just the orb you chose on the Home page, no background, size up to 150 px).
+* **Widgets** from your design - Music, Reminder calendar, Hardware monitor, Weather - appear when you ask for them (or from the right-click menu).
+* **Beyond a notification pill:** sized by its content (no clipping), follows the display you pick, stays above full-screen apps, shows a mini
+  dot-matrix animation while a picture is being made.
+
+**Pictures** (`Backend/ImageGeneration.py`): the best available model through Hugging Face Inference Providers - Qwen-Image 2512, then FLUX.1-dev,
+Z-Image-Turbo, FLUX.1-schnell (or one model you choose) - with the free Pollinations service as an automatic fallback. Your dot-matrix video is
+re-created natively (`Frontend/GUI/dotmatrix.py`, resolution independent, follows your accent): it plays in the chat and on the island, and the
+dots swell and dissolve into the finished picture. Files go to `Data/Images`, never overwritten. (The original video is kept in `docs/reference`.)
+
+**Customize** - *Glass* now has two looks from your files: **Sheets** (the new floating light sheets; default) and **Classic** (the crystal bead),
+a bubble on/off switch, ribbon shapes (Flow / Bars / Line), colour, glow, thickness, speed and presets. *Reactor, Particles* (background black /
+transparent / theme, dot count, size, colour ...) and a **redesigned Aura** (liquid glass marble with a voice ring, sparks and palettes) have
+their own options too. All options apply live everywhere. The island has its own designer with a live preview.
+
+**Chat page** shows *every* message ever exchanged in a **virtualized list** (only what is on screen exists as widgets: 5,000 messages open in ~0.1 s),
+with day separators, search and a count. **Commands page** rebuilt: search, categories, pinned and recent commands, "needs AI / Windows / internet"
+tags, a try-your-own box. **Settings page** gained One brain, Audio ducking and Images sections, scroll-aware navigation, and export / import of
+settings (API keys are never exported).
+
+## Earlier updates
+### v3 notes
 
 **One shared brain instead of three that couldn't see each other.** The command router, the chat AI and the features that actually do things
 now share the same memory (`Backend/Chatbot.py`) and the same live picture of the world (`Backend/Context.py`): what Jarvis can do, your real
@@ -64,7 +113,7 @@ Then open **Settings > AI**, paste a Groq and/or Cohere key and press **Test**.
 
 ## Summon it
 Say **"Jarvis ..."** or **"Null ..."**, press **Ctrl+Alt+J** (listen) / **Ctrl+Alt+K** (type), click the orb, or use the tray icon.
-**Dynamic Island:** a small pill is always at the top of your screen (Settings > Island: *Always show the mini island*). Click it to type (it shrinks back after ~5 s if you type nothing) - **double-click it, or the empty text box, to open the main window.**
+**Dynamic Island:** a small pill is always at the top of your screen (Settings > Island: *Always show the mini island*). Click it to chat; double-click it to open the main window.
 
 ## AI: providers, fallback, local
 * Roles: **Cohere** is preferred for understanding commands, **Groq** for chat (change in Settings). Either falls back to the other,
@@ -83,7 +132,7 @@ Master switch: title-bar "Mic" pill, Settings > Voice, tray menu, or say "stop l
 waiting for the rest of the sentence, and never hears Jarvis's own voice.
 
 ## Home visual
-The **Customize** page (side nav) > *Home orb*, with live previews you can switch between Idle / Listening / Thinking / Speaking, saved instantly: **Glass** (default: a crystal orb with a flowing band of light that follows your voice and morphs into a ribbon), **Reactor** (rings and ticks), **Particles** (3D dot sphere) or **Aura** (soft gradient). The Dynamic Island uses the same glass wave while listening, thinking and speaking, and *Island look* switches it between always-black and theme-following.
+The **Customize** page (side nav) > *Home orb*, with live previews you can switch between Idle / Listening / Thinking / Speaking, saved instantly: **Glass** (default: floating light sheets that follow your voice and stretch into a ribbon; a classic crystal-bead look is one switch away), **Reactor**, **Particles** or **Aura** - each with its own options below the tiles. The island uses the same orb (or the glass wave in its bar) while listening, thinking and speaking.
 
 Volume and brightness are real sliders (Home > Sound & display, and in the island): click or drag, mouse wheel and arrow keys fine-tune, and they follow the hardware volume keys.
 On short screens (e.g. 1366x768) the Home page switches to a compact layout and its side columns scroll instead of overlapping.
@@ -99,7 +148,25 @@ isn't installed) - browser tasks open in the island with a countdown and a brows
 
 ## Safety - no deletion, by design
 Delete/erase/uninstall/wipe/clear requests are refused at three layers (your text, the AI's decision, no executor exists). New files never overwrite
-old ones; closing an app only asks it to close; Lock and Sleep are the only power actions.
+old ones; closing an app only asks it to close; Lock and Sleep are the only power actions. Terminals, Jarvis itself and the Windows folder are
+protected (see *System protection* above). Resetting an orb / island option only changes that setting - never your content.
 
 ## Troubleshooting
 Logs: `Data/Logs/jarvis.log`; native crashes: `Data/Logs/crash.log`. PyAudio on Windows: `pip install pipwin && pipwin install pyaudio`.
+
+## Optional packages
+* `winrt-*` (in requirements.txt): richer "now playing" (cover art, position, seek, real prev / next). Without them the title comes from window titles.
+* `huggingface_hub`: the best image route (all Hugging Face providers); without it plain HTTPS to the hf-inference router is used, then Pollinations.
+* Audio ducking and the beat wave need `pycaw` + `comtypes` (Windows).
+
+## Tests
+`python -m pytest tests` - 90+ tests run against a throw-away data folder (never your real settings): the agent loop with a scripted fake AI,
+tools, reminders, safety rules, ducking with fake audio sessions, image providers with mocked HTTP, every orb in every state on both themes, the
+island's behaviour (tap-to-chat, growth cap, collapse timing, history, voice switch, shapes) and the virtual chat list (scroll anchoring, search).
+Windows-only calls (media session, mixer, window management) can't run on other systems, so they are exercised through fakes; the code paths are
+guarded and log instead of crashing if a Windows API refuses.
+
+## Where things live
+`Backend/Agent.py` the loop - `Backend/Tools.py` the tools - `Backend/LLM.py` providers + tool calling - `Backend/Ducking.py` - `Backend/NowPlaying.py` -
+`Backend/ImageGeneration.py` - `Backend/Safety.py` - `Frontend/GUI/island.py` + `islandchat.py` + `islandwidgets.py` - `orbs.py` + `glass.py` + `orbopts.py` -
+`designer.py` (Customize cards) - `virtualchat.py` - `dotmatrix.py`.

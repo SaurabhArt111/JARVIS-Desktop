@@ -1,16 +1,23 @@
 # -*- coding: utf-8 -*-
 """CHAT page: conversation, suggestion chips, text + voice input."""
-from PyQt5.QtCore import QRectF, Qt, pyqtSignal
+import random
+
+from PyQt5.QtCore import QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QPainter, QPen
 from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from Backend import Chatbot, Config
 from . import icons, theme
-from .chat import ChatView
+from .flow import FlowLayout
+from .virtualchat import VirtualChatView
 from .theme import col
 from .widgets import Card, IconButton, Waveform
 
-SUGGESTIONS = ["What's the weather?", "Set a timer for 10 minutes", "List my windows", "Take a screenshot", "Tell me about my PC"]
+# The first chips are the everyday "what do I have" questions; the rest rotate each time you open Jarvis so you discover more.
+CORE_SUGGESTIONS = ["What are my reminders?", "What's on my notes?", "Which song is playing?", "Tell me about my PC"]
+MORE_SUGGESTIONS = ["What's the weather?", "Set a timer for 10 minutes", "List my windows", "Take a screenshot", "Put Chrome and Edge side by side",
+                    "Remind me to drink water at 5 pm", "Make a note: buy milk", "Generate an image of a sunset over the sea", "Pause the music", "Set the volume to 40"]
+SUGGESTIONS = CORE_SUGGESTIONS + random.sample(MORE_SUGGESTIONS, 2)
 
 
 class InputBar(QFrame):
@@ -55,19 +62,27 @@ class ChatPage(QWidget):
         head = QHBoxLayout()
         col_ = QVBoxLayout(); col_.setSpacing(2)
         t = QLabel("Chat"); t.setProperty("role", "h1")
-        self.sub = QLabel("Type or talk - I understand both."); self.sub.setProperty("role", "muted")
+        self.sub = QLabel("Type or talk - I understand both. Everything we said is kept here."); self.sub.setProperty("role", "muted")
         col_.addWidget(t); col_.addWidget(self.sub); head.addLayout(col_); head.addStretch()
+        self.count = QLabel(""); self.count.setProperty("role", "muted")
+        self.search = QLineEdit(); self.search.setPlaceholderText("Search messages…"); self.search.setClearButtonEnabled(True); self.search.setFixedWidth(230)
+        self.search.addAction(icons.icon("search", theme.C["muted"], 15), QLineEdit.LeadingPosition)
+        self.search.setToolTip("Search the whole conversation\nShows only matching messages; clear it to see everything again.")
+        self._search_timer = QTimer(self); self._search_timer.setSingleShot(True); self._search_timer.setInterval(220)
+        self._search_timer.timeout.connect(lambda: self.view.set_filter(self.search.text()))
+        self.search.textChanged.connect(lambda _t: self._search_timer.start())
+        head.addWidget(self.count, 0, Qt.AlignVCenter); head.addSpacing(10); head.addWidget(self.search, 0, Qt.AlignVCenter)
         root.addLayout(head)
         panel = Card(); panel.layout().setContentsMargins(6, 6, 6, 6)
-        self.view = ChatView(); panel.body.addWidget(self.view)
+        self.view = VirtualChatView(); panel.body.addWidget(self.view)
+        self.view.countChanged.connect(self._count_changed)
         root.addWidget(panel, 1)
-        self.chips = QHBoxLayout(); self.chips.setSpacing(8)
+        self.chips = FlowLayout(spacing=8)                       # wraps onto a second row on narrow windows instead of clipping
         for s in SUGGESTIONS:
-            b = QPushButton(s); b.setProperty("kind", "chip"); b.setCursor(Qt.PointingHandCursor); b.setMinimumWidth(b.sizeHint().width() + 24)
+            b = QPushButton(s); b.setProperty("kind", "chip"); b.setCursor(Qt.PointingHandCursor)
             b.setToolTip(f"Run this\nSends “{s}” as a message.")
             b.clicked.connect(lambda _=False, x=s: self.sendRequested.emit(x))
             self.chips.addWidget(b)
-        self.chips.addStretch()
         root.addLayout(self.chips)
         self.bar = InputBar()
         self.bar.edit.returnPressed.connect(self._send)
@@ -90,15 +105,21 @@ class ChatPage(QWidget):
             self.bar.edit.clear()
             self.sendRequested.emit(t)
 
+    def _count_changed(self, shown, total):
+        if self.search.text().strip():
+            self.count.setText(f"{shown:,} of {total:,} messages")
+        else:
+            self.count.setText(f"{total:,} message{'s' if total != 1 else ''}" if total else "")
+
     def _load_history(self):
-        hist = Chatbot.history()[-30:]
+        """Every message ever exchanged (not just the last few) - the list is virtualized, so thousands are instant."""
+        hist = Chatbot.all_messages()
         if not hist:
             self.view.add("assistant", f"Hi {Config.username()}, I'm {Config.assistant_name()}. Talk to me, or type below. "
                           "I can open and control apps and windows across your displays, set timers, take screenshots, "
                           "check the weather, search the web and more. I never delete anything.")
             return
-        for m in hist:
-            self.view.add("user" if m["role"] == "user" else "assistant", m["content"])
+        self.view.load(hist)
 
     # ---- engine hooks
     def on_user(self, text, source):

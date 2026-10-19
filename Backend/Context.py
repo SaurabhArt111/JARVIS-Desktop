@@ -31,7 +31,7 @@ RULES = """Rules for answering:
 
 
 def _rem_line(r, now):
-    return f"{r['text']} ({TP.nice(dt.datetime.fromisoformat(r['when']), now)})"
+    return f"{r['text']} ({TP.nice(dt.datetime.fromisoformat(r['when']), now)}, id={r['id']})"
 
 
 def state_block(scheduler=None, dialog=None, now=None) -> str:
@@ -50,7 +50,14 @@ def state_block(scheduler=None, dialog=None, now=None) -> str:
                 lines.append("Running timers: " + "; ".join(f"{t['label']} ({max(0, int(t['ends'] - time.time())) // 60} min left)" for t in tm[:3]) + ".")
         notes = Notes.latest(5)
         total = len(Notes.all_notes())
-        lines.append(f"Notes ({total} total), newest first: " + ("; ".join(f"{i + 1}) {n['text'][:90]}" for i, n in enumerate(notes)) if notes else "none") + ".")
+        lines.append(f"Notes ({total} total), newest first: " + ("; ".join(f"{i + 1}) {n['text'][:90]} (id={n['id']})" for i, n in enumerate(notes)) if notes else "none") + ".")
+        try:
+            from Backend import NowPlaying
+            tr = NowPlaying.get_track(max_age=6.0)
+            if tr.has_track:
+                lines.append(f"Now playing: {tr.describe()}")
+        except Exception:
+            pass
     except Exception:
         pass
     if dialog is not None:

@@ -13,8 +13,9 @@ from pathlib import Path
 from dotenv import dotenv_values, set_key
 
 ROOT = Path(__file__).resolve().parent.parent
-ENV_PATH = ROOT / ".env"
-DATA_DIR = ROOT / "Data"
+# JARVIS_ENV / JARVIS_DATA let you keep settings and data somewhere else (portable installs, tests).
+ENV_PATH = Path(os.environ["JARVIS_ENV"]) if os.environ.get("JARVIS_ENV") else ROOT / ".env"
+DATA_DIR = Path(os.environ["JARVIS_DATA"]) if os.environ.get("JARVIS_DATA") else ROOT / "Data"
 CHATLOG_PATH = DATA_DIR / "ChatLog" / "ChatLog.json"
 NOTES_DIR = DATA_DIR / "Notes"
 CONTENT_DIR = DATA_DIR / "Content"
@@ -71,6 +72,41 @@ DEFAULTS = {
     "AppIconFile": "",              # the picture used by the Custom icon (stored in Data/Icons)
     "AppIconShape": "Square",       # Round | Square (rounded corners)
     "AppIconFollowAccent": "On",    # tint the icon with the accent colour
+
+    # ---- one brain: the chat AI decides, everything else is a tool it calls
+    "AgentMode": "On",              # On = every request goes to the chat AI first, which calls tools (open, remind, window ...). Off = old local-first routing
+    "AgentMaxSteps": "6",           # tool rounds per request (a safety limit)
+    "AgentFallback": "On",          # when no AI is reachable, simple commands still run through the offline command parser
+
+    # ---- audio ducking: other sound goes quiet while Jarvis speaks
+    "DuckEnabled": "On",
+    "DuckLevel": "20",              # % of its normal volume that other apps keep while Jarvis talks
+    "DuckFadeMs": "350",            # how long the fade down / back up takes
+    "DuckWhileListening": "Off",    # also lower other sound while the microphone is capturing a command
+
+    # ---- Dynamic Island
+    "IslandShape": "Pill",          # Pill (floating) | Notch (attached to the top edge)
+    "IslandIdle": "Auto",           # Auto (beat wave while music plays, dot otherwise) | Dot | Wave
+    "IslandListenStyle": "Bar",     # Bar (island bar with orb + ribbon) | Orb (just your Home orb, no background)
+    "IslandSize": "100",            # % of the standard idle size (70 - 140; hard maximum)
+    "IslandOrbSize": "96",          # px of the orb in Orb mode (56 - 150; hard maximum)
+    "IslandMusicHover": "On",       # hovering the idle island while music plays opens the player
+    "IslandOverFullscreen": "On",   # keep the island above full-screen apps
+    "IslandAccent": "",             # empty = follow the app accent, or a colour like #00A3E6
+    "IslandChatCollapse": "4",      # seconds of inactivity before the island chat folds back into the pill (0 = never)
+    "IslandSpeak": "Off",           # speak the answers to messages typed in the island chat (the speaker button there)
+    "VoiceMuted": "Off",            # Jarvis's voice is muted everywhere (title-bar speaker / island speaker)
+    "IslandWidgetsOnAsk": "On",     # weather / system / reminders / music answers appear as island widgets
+
+    # ---- images
+    "ImageProvider": "auto",        # auto | huggingface | pollinations
+    "ImageQuality": "best",         # best | fast
+    "ImageModel": "",               # empty = automatic ladder (see Backend/ImageGeneration.py)
+    "ImageCount": "1",              # 1 - 4 variations per request
+    "ImageSize": "1024",            # square side in px
+    "ImageAutoOpen": "Off",         # also open the finished picture in your image viewer (it always appears in the chat and island)
+    "ImageAnimation": "On",         # the dot-matrix animation while an image is being made
+    "PollinationsAPIKey": "",       # optional (free key from enter.pollinations.ai)
 }
 
 _logger = None

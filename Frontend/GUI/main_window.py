@@ -189,6 +189,7 @@ class MainWindow(QMainWindow):
         self.settings.saved.connect(self._settings_saved)
         self.settings.themePreview.connect(self._theme_preview)
         self.settings.goDevice.connect(lambda: self.go(3))
+        self.settings.goCustomize.connect(lambda: self.go([p[0] for p in PAGES].index("customize")))
         self.settings.toast.connect(self.toasts.show_toast)
 
         self.title.mute.toggled.connect(self._mute)
@@ -208,6 +209,9 @@ class MainWindow(QMainWindow):
         e.gotoPage.connect(lambda k: self.go([p[0] for p in PAGES].index(k)) if k in [p[0] for p in PAGES] else None)
         e.aiHealth.connect(lambda snap: self.refresh_status())
 
+        e.mutedChanged.connect(self._muted_changed)                                       # the island's speaker button and this one stay in step
+        self.title.mute.blockSignals(True); self.title.mute.setChecked(engine.muted); self.title.mute.set_name("volume-x" if engine.muted else "volume-2")
+        self.title.mute.blockSignals(False)
         self.title.island.setChecked(Config.flag("IslandEnabled", True))
         self._mic(engine.hub.state, "")
         self.go(0)
@@ -303,6 +307,11 @@ class MainWindow(QMainWindow):
     def _mute(self, muted):
         self.engine.set_muted(muted)
         self.title.mute.set_name("volume-x" if muted else "volume-2")
+
+    def _muted_changed(self, muted):
+        b = self.title.mute
+        b.blockSignals(True); b.setChecked(muted); b.blockSignals(False)
+        b.set_name("volume-x" if muted else "volume-2")
 
     def _island(self, on):
         Config.save({"IslandEnabled": "On" if on else "Off"})

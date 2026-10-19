@@ -379,21 +379,72 @@ def stats():
     return {"cpu": psutil.cpu_percent(), "ram": vm.percent, "disk": d, "battery": battery()}
 
 
-def gpu_percent():
-    """NVIDIA GPU utilisation if nvidia-smi exists, else None (no fake data)."""
+_gpu = {"v": None, "t": 0.0, "busy": False}
+
+
+def _gpu_read():
+    """Real GPU load: NVIDIA via nvidia-smi, any other GPU on Windows through the performance counters. None = unknown (no fake data)."""
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=2,
-                             creationflags=0x08000000 if IS_WIN else 0)
+                             capture_output=True, text=True, timeout=2, creationflags=0x08000000 if IS_WIN else 0)
         if out.returncode == 0 and out.stdout.strip():
             return float(out.stdout.strip().splitlines()[0])
     except Exception:
         pass
+    if IS_WIN:
+        try:
+            ps = ("(Get-Counter '\\GPU Engine(*)\\Utilization Percentage' -ErrorAction Stop).CounterSamples | "
+                  "Where-Object { $_.InstanceName -like '*engtype_3D*' } | Measure-Object CookedValue -Sum | Select-Object -ExpandProperty Sum")
+            out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True, timeout=6,
+                                 creationflags=0x08000000)
+            if out.returncode == 0 and out.stdout.strip():
+                return max(0.0, min(100.0, float(out.stdout.strip().replace(",", "."))))
+        except Exception:
+            pass
     return None
 
 
+def gpu_percent():
+    """GPU utilisation (blocking, cached for 2 s) - call from a worker thread."""
+    import time as _t
+    if _t.time() - _gpu["t"] < 2.0:
+        return _gpu["v"]
+    v = _gpu_read()
+    _gpu["v"], _gpu["t"] = v, _t.time() + (0 if v is not None else 55)         # no readable GPU: don't ask again for a minute (each try can take seconds)
+    return _gpu["v"]
+
+
+def gpu_percent_cached():
+    """Never blocks: the last known value, refreshed in the background (for widgets that repaint every second)."""
+    import threading
+    import time as _t
+    if _t.time() - _gpu["t"] > 2.0 and not _gpu["busy"]:
+        _gpu["busy"] = True
+
+        def work():
+            try:
+                v = _gpu_read()
+                _gpu["v"], _gpu["t"] = v, _t.time() + (0 if v is not None else 55)
+            finally:
+                _gpu["busy"] = False
+        threading.Thread(target=work, daemon=True, name="gpu-read").start()
+    return _gpu["v"]
+
+
 # ------------------------------------------------------------ input helpers
+def _typing_guard():
+    """Typing / key presses are refused while a terminal has the focus: they could run commands."""
+    try:
+        from Backend import WindowControl as WC
+        return WC.foreground_block_reason()
+    except Exception:
+        return None
+
+
 def type_text(text):
+    why = _typing_guard()
+    if why:
+        return False, why
     import pyautogui
     pyautogui.FAILSAFE = True
     pyautogui.write(text, interval=0.01)
@@ -406,6 +457,9 @@ _KEYMAP = {"enter": "enter", "return": "enter", "escape": "esc", "esc": "esc", "
 
 
 def press_key(name):
+    why = _typing_guard()
+    if why:
+        return False, why
     import pyautogui
     k = _KEYMAP.get(name.lower().strip())
     if not k:
@@ -415,6 +469,9 @@ def press_key(name):
 
 
 def hotkey(*keys):
+    why = _typing_guard()
+    if why:
+        return False, why
     import pyautogui
     pyautogui.hotkey(*keys)
     return True, "Done."

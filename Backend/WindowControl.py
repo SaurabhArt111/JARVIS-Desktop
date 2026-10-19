@@ -85,6 +85,7 @@ class Win:
     active: bool = False
     rect: tuple = field(default_factory=tuple)
     exe: str = ""
+    cls: str = ""
 
 
 # ---------------------------------------------------------------- displays
@@ -167,6 +168,17 @@ def _title(hwnd):
     buf = ctypes.create_unicode_buffer(n + 1)
     user32.GetWindowTextW(hwnd, buf, n + 1)
     return buf.value
+
+
+def _class(hwnd):
+    if not IS_WIN:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, buf, 256)
+        return buf.value
+    except Exception:
+        return ""
 
 
 def _proc(pid):
@@ -276,7 +288,7 @@ def list_windows(include_minimized=True):
             proc, rpid = _real_process(hwnd, pid.value)
             l, t, r, b = _rect(hwnd)
             mon = monitor_for_rect(l, t, r, b, monitors)
-            out.append(Win(hwnd, title, proc, rpid, mon.index if mon else 1, mini, bool(user32.IsZoomed(hwnd)), hwnd == fg, (l, t, r, b), _exe(rpid)))
+            out.append(Win(hwnd, title, proc, rpid, mon.index if mon else 1, mini, bool(user32.IsZoomed(hwnd)), hwnd == fg, (l, t, r, b), _exe(rpid), _class(hwnd)))
         except Exception:
             pass
         return True
@@ -398,9 +410,38 @@ def restore(hwnd):
     return bool(user32.ShowWindow(hwnd, SW_RESTORE)) if IS_WIN else False
 
 
-def close_window(hwnd):
-    """Graceful close (WM_CLOSE). The app may still ask to save first."""
+def window_info(hwnd):
+    """(process, exe, class, pid, title) of ONE window without listing every window (used by the safety checks)."""
+    if not IS_WIN or not hwnd:
+        return "", "", "", 0, ""
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    proc, rpid = _real_process(hwnd, pid.value)
+    return proc, _exe(rpid), _class(hwnd), rpid, _title(hwnd)
+
+
+def close_block_reason(hwnd):
+    """Why this window must not be closed (terminal, Jarvis itself, Windows system) - or None."""
+    from Backend import Safety
+    proc, exe, cls, pid, title = window_info(hwnd)
+    return Safety.protected_reason(proc, exe, cls, pid, title)
+
+
+def foreground_block_reason():
+    """Why keystrokes must not be sent right now (a terminal has the focus) - or None."""
     if not IS_WIN:
+        return None
+    from Backend import Safety
+    proc, exe, *_ = window_info(user32.GetForegroundWindow())
+    return Safety.typing_blocked_reason(proc, exe)
+
+
+def close_window(hwnd):
+    """Graceful close (WM_CLOSE). The app may still ask to save first. Terminals, Jarvis itself and Windows system
+    windows are refused (returns False) - see Backend.Safety.protected_reason."""
+    if not IS_WIN:
+        return False
+    if close_block_reason(hwnd):
         return False
     user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
     return True

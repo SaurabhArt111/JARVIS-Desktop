@@ -5,9 +5,12 @@ per-provider error counters, cooldowns (circuit breaker) and clear, provider-spe
     chat(messages, role="chat"|"decision"|"content"|"realtime")  -> text
     last()                                                         -> metadata about the last call in this thread
 """
+import json
 import re
 import threading
 import time
+import uuid
+from dataclasses import dataclass, field
 
 import requests
 
@@ -75,6 +78,99 @@ def _strip_think(t):
     return re.sub(r"<think>.*?</think>", "", t or "", flags=re.S).strip()
 
 
+# ------------------------------------------------------------------------------ tool calling (the "one brain")
+@dataclass
+class ToolCall:
+    name: str
+    args: dict
+    id: str = ""
+
+    def __post_init__(self):
+        self.id = self.id or ("call_" + uuid.uuid4().hex[:10])
+
+
+@dataclass
+class AIMessage:
+    """One assistant turn: some text, some tool calls, or both."""
+    content: str = ""
+    tool_calls: list = field(default_factory=list)
+    plan: str = ""                                  # Cohere's "tool_plan" (kept so the conversation stays valid)
+
+    def canonical(self) -> dict:
+        """The OpenAI-shaped assistant message to append to the conversation before the tool results."""
+        m = {"role": "assistant", "content": self.content or ""}
+        if self.tool_calls:
+            m["tool_calls"] = [{"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.args, ensure_ascii=False)}}
+                               for c in self.tool_calls]
+        return m
+
+
+def _parse_args(raw) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        v = json.loads(raw)
+        return v if isinstance(v, dict) else {}
+    except Exception:
+        m = re.search(r"\{.*\}", str(raw), re.S)
+        if m:
+            try:
+                v = json.loads(m.group(0))
+                return v if isinstance(v, dict) else {}
+            except Exception:
+                pass
+    return {}
+
+
+def _calls_from_openai(msg: dict) -> list:
+    out = []
+    for tc in msg.get("tool_calls") or []:
+        fn = tc.get("function") or {}
+        if fn.get("name"):
+            out.append(ToolCall(fn["name"], _parse_args(fn.get("arguments")), tc.get("id") or ""))
+    return out
+
+
+_FAILED_GEN = re.compile(r"<function=([\w\-\.]+)[^{<]*(\{.*?\})\s*\)?\s*(?:</function>|$)", re.S)
+
+
+def _recover_failed_generation(text: str) -> list:
+    """Groq's models sometimes emit a call as `<function=name{...}</function>` text and the API rejects it
+    (tool_use_failed). The call itself is fine - read it back out instead of failing the whole request."""
+    calls = []
+    for name, raw in _FAILED_GEN.findall(text or ""):
+        args = _parse_args(raw)
+        calls.append(ToolCall(name, args))
+    return calls
+
+
+def _to_cohere(messages):
+    out = []
+    for m in messages:
+        if m["role"] == "assistant" and m.get("tool_calls"):
+            out.append({"role": "assistant", "tool_plan": m.get("content") or "Calling the tools I need.", "tool_calls": m["tool_calls"]})
+        elif m["role"] == "tool":
+            out.append({"role": "tool", "tool_call_id": m["tool_call_id"], "content": m["content"]})
+        else:
+            out.append({"role": m["role"], "content": m.get("content") or ""})
+    return out
+
+
+def _to_ollama(messages):
+    out = []
+    for m in messages:
+        if m["role"] == "assistant" and m.get("tool_calls"):
+            out.append({"role": "assistant", "content": m.get("content") or "",
+                        "tool_calls": [{"function": {"name": c["function"]["name"], "arguments": _parse_args(c["function"]["arguments"])}} for c in m["tool_calls"]]})
+        elif m["role"] == "tool":
+            out.append({"role": "tool", "content": m["content"], "tool_name": m.get("name", "")})
+        else:
+            out.append({"role": m["role"], "content": m.get("content") or ""})
+    return out
+
+
 # --------------------------------------------------------------------------------------------- base
 class Provider:
     name = ""
@@ -132,12 +228,50 @@ class Provider:
     def chat(self, messages, temperature, max_tokens, timeout, role):
         raise NotImplementedError
 
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role):
+        raise LLMError(f"{NAMES.get(self.name, self.name)} can't call tools.", "model", self.name)
+
+
+def _openai_tools_request(provider, base, headers, model, messages, tools, temperature, max_tokens, timeout, extra=None):
+    """Shared by Groq and OpenAI-compatible services. Returns an AIMessage (text and/or tool calls)."""
+    body = {"model": model, "messages": messages, "tools": tools, "tool_choice": "auto", "temperature": temperature, "max_tokens": max_tokens}
+    body.update(extra or {})
+    try:
+        r = requests.post(base + "/chat/completions", headers=headers, json=body, timeout=timeout)
+        if r.status_code == 400 and "reasoning_effort" in body and "reasoning" in _err_message(r).lower():
+            body.pop("reasoning_effort")
+            r = requests.post(base + "/chat/completions", headers=headers, json=body, timeout=timeout)
+    except requests.RequestException as e:
+        raise _net_error(provider, e)
+    if r.status_code == 200:
+        ch = (r.json().get("choices") or [{}])[0]
+        msg = ch.get("message") or {}
+        calls = _calls_from_openai(msg)
+        text = _strip_think(msg.get("content"))
+        if calls or text:
+            return AIMessage(text, calls)
+        raise LLMError(f"{NAMES[provider]} returned an empty answer.", "error", provider)
+    if r.status_code == 400:                                       # Groq: the model wrote the call as text
+        try:
+            fg = (r.json().get("error") or {}).get("failed_generation") or ""
+        except Exception:
+            fg = ""
+        calls = _recover_failed_generation(fg)
+        if calls:
+            log.info("%s: recovered %d tool call(s) from a malformed generation", provider, len(calls))
+            return AIMessage("", calls)
+        if "tool" in _err_message(r).lower():
+            raise LLMError(f"{NAMES[provider]} could not use tools with {model}.", "model", provider, 400)
+    _raise_http(provider, r, model)
+
 
 class Groq(Provider):
     name = "groq"
     base = "https://api.groq.com/openai/v1"
     PREF = {"chat": [r"gpt-oss-120b", r"llama-3\.3-70b", r"llama-4-maverick", r"qwen", r"kimi", r"gpt-oss-20b", r"llama-4-scout", r"llama-3\.1-8b"],
-            "decision": [r"llama-3\.3-70b", r"gpt-oss-20b", r"llama-3\.1-8b", r"llama-4", r"gpt-oss-120b", r"qwen"]}
+            "decision": [r"llama-3\.3-70b", r"gpt-oss-20b", r"llama-3\.1-8b", r"llama-4", r"gpt-oss-120b", r"qwen"],
+            # tool calling: models that follow function schemas most reliably first
+            "agent": [r"llama-3\.3-70b", r"gpt-oss-120b", r"llama-4-maverick", r"qwen", r"kimi", r"gpt-oss-20b", r"llama-4-scout", r"llama-3\.1-8b"]}
 
     def key(self):
         return clean_secret(Config.get("GroqAPIKey"))
@@ -197,6 +331,27 @@ class Groq(Provider):
                            "models, or create a new key in a project that has them.", "access", "groq", 404)
         raise last
 
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role):
+        cands = self.candidates(role)
+        if not cands:
+            raise LLMError("Groq returned no usable models for this key. Enable models at console.groq.com > Settings > Limits.", "access", "groq", 404)
+        hdr = {"Authorization": f"Bearer {self.key()}"}
+        last = None
+        for model in cands:
+            extra = {"reasoning_effort": "low"} if "gpt-oss" in model else {}
+            try:
+                msg = _openai_tools_request("groq", self.base, hdr, model, messages, tools, temperature, max(max_tokens, 700) if extra else max_tokens, timeout, extra)
+                _tls.model = model
+                return msg
+            except LLMError as e:
+                last = e
+                if e.kind == "model":
+                    self.mark_bad(model, 600 if e.status == 400 else 1800)
+                    log.warning("Groq model %s can't be used for tools (%s); trying the next one", model, e.user_message)
+                    continue
+                raise
+        raise last or LLMError("Groq did not answer.", "error", "groq")
+
 
 class Cohere(Provider):
     name = "cohere"
@@ -241,6 +396,35 @@ class Cohere(Provider):
                 if text:
                     _tls.model = model
                     return text
+                last = LLMError("Cohere returned an empty answer.", "error", "cohere")
+                continue
+            try:
+                _raise_http("cohere", r, model)
+            except LLMError as e:
+                last = e
+                if e.kind == "model":
+                    self.mark_bad(model)
+                    continue
+                raise
+        raise last or LLMError("Cohere did not answer.", "error", "cohere")
+
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role):
+        last = None
+        for model in self.candidates(role):
+            try:
+                r = requests.post(self.base + "/v2/chat", headers={"Authorization": f"Bearer {self.key()}", "Content-Type": "application/json"},
+                                  json={"model": model, "messages": _to_cohere(messages), "tools": tools, "temperature": temperature,
+                                        "max_tokens": max_tokens}, timeout=timeout)
+            except requests.RequestException as e:
+                raise _net_error("cohere", e)
+            if r.status_code == 200:
+                msg = r.json().get("message", {})
+                parts = msg.get("content") or []
+                text = _strip_think("".join(p.get("text", "") for p in parts if isinstance(p, dict)))
+                calls = _calls_from_openai(msg)
+                if calls or text:
+                    _tls.model = model
+                    return AIMessage(text, calls, plan=msg.get("tool_plan") or "")
                 last = LLMError("Cohere returned an empty answer.", "error", "cohere")
                 continue
             try:
@@ -308,6 +492,36 @@ class Ollama(Provider):
         _tls.model = model
         return _strip_think(r.json()["message"]["content"])
 
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role):
+        if not self.running(True):
+            raise LLMError("Ollama isn't running. Start it from Settings > Local AI (or run 'ollama serve').", "network", "ollama")
+        installed = self.discover(True)
+        if not installed:
+            raise LLMError("Ollama has no models installed yet. Pull one in Settings > Local AI.", "model", "ollama")
+        cfg = self.configured_model()
+        model = cfg if cfg in installed else sorted(installed, key=lambda m: self.rank(m, role))[0]
+        try:
+            r = requests.post(self.url() + "/api/chat", json={
+                "model": model, "messages": _to_ollama(messages), "tools": tools, "stream": False, "keep_alive": "30m",
+                "options": {"temperature": temperature, "num_predict": max_tokens}}, timeout=max(timeout, 120))
+        except requests.RequestException:
+            raise LLMError("Local Ollama stopped responding.", "network", "ollama")
+        if r.status_code != 200:
+            if "tool" in _err_message(r).lower():
+                raise LLMError(f"The local model {model} can't use tools. Pull a tool-capable one (qwen2.5, llama3.1 or llama3.2).", "model", "ollama", r.status_code)
+            _raise_http("ollama", r, model)
+        msg = r.json().get("message", {})
+        calls = []
+        for tc in msg.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            if fn.get("name"):
+                calls.append(ToolCall(fn["name"], _parse_args(fn.get("arguments"))))
+        text = _strip_think(msg.get("content"))
+        if not (calls or text):
+            raise LLMError("The local model returned an empty answer.", "error", "ollama")
+        _tls.model = model
+        return AIMessage(text, calls)
+
 
 class OpenAI(Provider):
     name = "openai"
@@ -330,6 +544,13 @@ class OpenAI(Provider):
             _raise_http("openai", r, model)
         _tls.model = model
         return _strip_think(r.json()["choices"][0]["message"]["content"])
+
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role):
+        base = Config.get("OpenAIBaseURL", "https://api.openai.com/v1").rstrip("/")
+        model = self.configured_model()
+        msg = _openai_tools_request("openai", base, {"Authorization": f"Bearer {self.key()}"}, model, messages, tools, temperature, max_tokens, timeout)
+        _tls.model = model
+        return msg
 
 
 PROVIDERS = {p.name: p for p in (Groq(), Cohere(), Ollama(), OpenAI())}
@@ -365,6 +586,15 @@ def last() -> dict:
 
 
 def chat(messages, temperature=0.7, max_tokens=1024, timeout=25, role="chat") -> str:
+    return _dispatch(role, lambda p: p.chat(messages, temperature, max_tokens, timeout, role))
+
+
+def chat_tools(messages, tools, temperature=0.3, max_tokens=900, timeout=30, role="agent") -> AIMessage:
+    """One step of the agent loop: the AI answers with text, tool calls, or both. Provider fallback / cooldowns work exactly like chat()."""
+    return _dispatch(role, lambda p: p.chat_tools(messages, tools, temperature, max_tokens, timeout, role))
+
+
+def _dispatch(role, call):
     t_all = time.time()
     tried, failures = [], []
     for ignore_cooldown in (False, True):
@@ -381,7 +611,7 @@ def chat(messages, temperature=0.7, max_tokens=1024, timeout=25, role="chat") ->
             _tls.model = ""
             t0 = time.time()
             try:
-                text = p.chat(messages, temperature, max_tokens, timeout, role)
+                text = call(p)
                 ms = (time.time() - t0) * 1000
                 Health.ok(name, ms)
                 fallback = bool(failures) and name != order(role)[0]

@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from Backend import Config, Health
+from Backend import Config, Ducking, Health
 from Backend.Config import SOUND_DIR, log
 
 CHANNELS = ("replies", "reminders")
@@ -169,6 +169,7 @@ def speak(text: str, on_start=lambda: None, on_end=lambda: None, channel: str = 
         _speaking.set()
         t0 = time.time()
         started = False
+        Ducking.begin("speech")                  # every other app's sound fades down while Jarvis talks ...
         try:
             on_start()
             if not _mixer():
@@ -217,4 +218,5 @@ def speak(text: str, on_start=lambda: None, on_end=lambda: None, channel: str = 
             return False
         finally:
             _speaking.clear()
+            Ducking.end("speech")                # ... and fades back to exactly where it was (after a short hold)
             on_end()

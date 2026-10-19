@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
 """The assistant engine: one place where text/voice requests become actions.
 
-Pipeline:  safety guard -> answer to a pending question -> local skills (instant, offline; notes/reminders live in Backend.Organizer)
-           -> AI decision model (sees history + capabilities + live state) -> executors -> reply (+ speech)
+Pipeline (AgentMode On, the default - ONE brain):
+           safety guard -> the chat AI reads the request (fixing speech-recognition slips), calls tools (open, windows, reminders, notes, timers,
+           media, search, images ...) and words the answer itself (Backend.Agent / Backend.Tools).  If no AI can be reached, the offline command
+           parser (Backend.Skills) still runs simple commands.
+Pipeline (AgentMode Off, the older layered routing): safety guard -> pending question -> local skills -> AI decision model -> executors -> reply
 Every turn - chat answers AND command results - is written to the shared memory (Backend.Chatbot), and every AI call gets the same
 live picture of notes / reminders / timers (Backend.Context), so the models no longer contradict what Jarvis actually did.
 The UI (main window, Dynamic Island, tray) only talks to this object through Qt signals/slots.
@@ -16,7 +19,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PyQt5.QtCore import QObject, pyqtSignal
 
-from Backend import Audio, Automation, Chatbot, Config, Context, Greeting, Health, LLM, Organizer, Safety, Skills, TextToSpeech, Util
+from Backend import (Agent, Audio, Automation, Chatbot, Config, Context, Ducking, Greeting, Health, ImageGeneration, LLM, NowPlaying, Organizer, Safety,
+                     Skills, TextToSpeech, Util)
 from Backend.Dialog import Dialog
 from Backend.Config import log
 from Backend.Result import Result
@@ -40,6 +44,9 @@ class Engine(QObject):
     aiHealth = pyqtSignal(dict)                 # Health snapshot
     gotoPage = pyqtSignal(str)
     hotkeyTriggered = pyqtSignal()
+    nowPlaying = pyqtSignal(object)             # Backend.NowPlaying.Track whenever the song / state changes
+    mutedChanged = pyqtSignal(bool)             # Jarvis's voice muted / allowed (shared by the title bar, the island and the tray)
+    imageEvent = pyqtSignal(dict)               # image_start | image_stage | image_partial | image_done | image_error
 
     def __init__(self):
         super().__init__()
@@ -48,8 +55,9 @@ class Engine(QObject):
         self.scheduler = Scheduler(self._on_sched)
         self.dialog = Dialog()                      # pending questions + "what we were just talking about"
         self.speak_replies = Config.flag("SpeakReplies", False)
-        self.muted = False
+        self.muted = Config.flag("VoiceMuted", False)
         self._active = 0
+        self._last_submit = ("", 0.0)
         self._active_lock = threading.Lock()
         self._last_note = {}
         g = self._guard
@@ -60,6 +68,11 @@ class Engine(QObject):
         LLM.listeners.append(self._on_llm_event)
         Health.on_change(lambda name, snap: self.aiHealth.emit(Health.snapshot()))
         TextToSpeech.warmup()
+        self._pool.submit(Ducking.recover)                   # if the last run died while music was ducked, give every app its volume back
+        ImageGeneration.listeners.append(self._on_image_event)
+        self.track = NowPlaying.Track()
+        self._watcher = NowPlaying.Watcher(self._on_track)
+        self._watcher.start()
 
     # ------------------------------------------------------------ plumbing
     @staticmethod
@@ -98,9 +111,39 @@ class Engine(QObject):
         return LLM.configured()
 
     def set_muted(self, muted: bool):
+        """Mute / allow Jarvis's voice everywhere (replies, reminders, greetings). Remembered between runs."""
+        muted = bool(muted)
+        changed = muted != self.muted
         self.muted = muted
         if muted:
             TextToSpeech.stop()
+        Config.save({"VoiceMuted": "On" if muted else "Off"})
+        if changed:
+            self.mutedChanged.emit(muted)
+
+    def island_voice(self) -> bool:
+        """Does Jarvis speak the answers to messages typed in the island chat?"""
+        return (not self.muted) and Config.flag("IslandSpeak", False)
+
+    def set_island_voice(self, on: bool):
+        """The speaker button in the island chat: allow speaking (also un-mutes) or stay silent."""
+        Config.save({"IslandSpeak": "On" if on else "Off"})
+        if on:
+            self.set_muted(False)
+        else:
+            TextToSpeech.stop()
+        self.mutedChanged.emit(self.muted)
+
+    def _on_track(self, tr):
+        self.track = tr
+        self.nowPlaying.emit(tr)
+
+    def _on_image_event(self, ev):
+        self.imageEvent.emit(ev)
+        if ev["type"] == "image_done":
+            self.activity.emit("image", f"Image ready: {ev.get('prompt', '')[:60]}", True)
+        elif ev["type"] == "image_error":
+            self.activity.emit("image", ev.get("error", "Image failed")[:90], False)
 
     def set_mic(self, on: bool):
         self.hub.set_enabled(on)
@@ -151,9 +194,13 @@ class Engine(QObject):
     def _on_mic_state(self, state, detail):
         self.micStateChanged.emit(state, detail)
         if state == Audio.LISTENING:
+            if Config.flag("DuckWhileListening", False):
+                Ducking.begin("listen")
             self._set(LISTENING)
-        elif self.state == LISTENING:
-            self._set(IDLE)
+        else:
+            Ducking.end("listen")
+            if self.state == LISTENING:
+                self._set(IDLE)
 
     def _on_heard(self, text, source):
         self.submit(text, source)
@@ -173,6 +220,11 @@ class Engine(QObject):
         text = (text or "").strip()
         if not text:
             return
+        now = time.time()
+        if text.lower() == self._last_submit[0] and now - self._last_submit[1] < 1.5:
+            log.info("ignored a duplicate submit: %r", text)       # a double click / key repeat / wake + text must not run a command twice
+            return
+        self._last_submit = (text.lower(), now)
         hit, rest = extract_command(text)
         if hit and not rest:                       # the user only said/typed the name: start listening
             self._wake_ack(text, source)
@@ -274,10 +326,35 @@ class Engine(QObject):
     def _process(self, text) -> Result:
         if Safety.is_delete_request(text):
             return Result(Safety.refusal(text), ok=False, icon="shield-off", kind="blocked")
-        answered = self.dialog.resume(Util.strip_wake(text), self)       # "What should I remind you about?" -> "call mom"
-        if answered is not None:
-            return answered
+        if self.dialog.waiting():                                   # only the offline parser ever asks a pending question
+            answered = self.dialog.resume(Util.strip_wake(text), self)
+            if answered is not None:
+                return answered
+        if Config.flag("AgentMode", True):
+            return self._agent(text)
         return self._route(text)
+
+    def _agent(self, text) -> Result:
+        """ONE brain: the chat AI hears the request first and calls tools. Offline / no tool support -> the older local parser."""
+        clean = Util.strip_wake(text) or text
+        try:
+            result = Agent.run(clean, self, on_step=lambda label, name: self.thinkingText.emit(label), world=self._world())
+        except LLM.LLMError as e:
+            if not Config.flag("AgentFallback", True):
+                raise
+            log.info("agent unavailable (%s): %s - trying the offline command parser", e.kind, e.user_message)
+            local = Skills.run_local(clean, self)
+            if local is None:
+                if e.kind == "model":                                # the AI works but can't call tools: use the layered router + chat
+                    return self._route(text)
+                raise
+            local.extra.pop("rest", None)
+            local.extra["offline"] = True
+            return local
+        Agent.open_pending_links(result)
+        if result.text.rstrip().endswith("?") and result.kind != "error":
+            result.extra["expect_reply"] = True                      # the AI asked something: listen for the answer without the wake word
+        return result
 
     def _route(self, text) -> Result:
         """Local skills first (instant, offline), then the AI router. For a request with several commands the local layer does the
@@ -406,7 +483,7 @@ class Engine(QObject):
     # ------------------------------------------------------------ delivery
     def _deliver(self, result: Result, source: str):
         self.assistantSaid.emit(result)
-        want = result.speak and not self.muted and (source in ("voice", "wake") or self.speak_replies)
+        want = result.speak and not self.muted and (source in ("voice", "wake") or self.speak_replies or (source == "island" and Config.flag("IslandSpeak", False)))
         if want and result.kind != "info":
             self._set(SPEAKING)
             try:
@@ -419,9 +496,11 @@ class Engine(QObject):
 
     def shutdown(self):
         try:
+            self._watcher.stop()
             self.hub.stop()
             self.scheduler.shutdown()
             TextToSpeech.stop()
+            Ducking.shutdown()
             self._pool.shutdown(wait=False, cancel_futures=True)
         except Exception:
             pass

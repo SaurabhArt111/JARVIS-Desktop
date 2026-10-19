@@ -49,7 +49,7 @@ class Avatar(QLabel):
 class Bubble(QFrame):
     retry = pyqtSignal()
 
-    def __init__(self, role, text, icon="cpu", ok=True, card=None, kind="chat", retryable=False, ts=None, provider=None, fallback=False, auto=True):
+    def __init__(self, role, text, icon="cpu", ok=True, card=None, kind="chat", retryable=False, ts=None, provider=None, fallback=False, auto=True, animate=True):
         super().__init__()
         user = role == "user"
         err = not ok and not user
@@ -57,11 +57,12 @@ class Bubble(QFrame):
         self._user, self._issue = user, (err or blocked)
         key = "err" if err else ("warn" if blocked else "accent")
         self._key = key
-        outer = QHBoxLayout(self); outer.setContentsMargins(6, 4, 6, 4); outer.setSpacing(10)
+        outer = QHBoxLayout(self); outer.setContentsMargins(6, 8, 6, 8); outer.setSpacing(10)      # 8 px = how far the bubble background paints beyond its text
         name = Config.username() if user else Config.assistant_name()
         av = Avatar("user", name) if user else (Avatar("issue", icon=icon, key=key) if self._issue else Avatar("assistant"))
         body = QVBoxLayout(); body.setSpacing(4)
-        head = QLabel(f"<b>{html.escape(name)}</b>  <span style='color:{theme.C['muted']}'>{(ts or datetime.datetime.now()).strftime('%I:%M %p').lstrip('0')}</span>")
+        when = "" if ts is False else (ts or datetime.datetime.now()).strftime("%I:%M %p").lstrip("0")          # ts=False: an old message with no recorded time
+        head = QLabel(f"<b>{html.escape(name)}</b>  <span style='color:{theme.C['muted']}'>{when}</span>")
         head.setFont(theme.font(9)); head.setStyleSheet(f"color:{theme.C['text']}; background:transparent;")
         self.msg = QLabel(rich(text))
         self.msg.setTextFormat(Qt.RichText); self.msg.setWordWrap(True)
@@ -98,10 +99,11 @@ class Bubble(QFrame):
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         self._wrap = wrap
         wrap.setMinimumWidth(min(400, 60 + 8 * max(len(text), 24)))
-        fx = QGraphicsOpacityEffect(self); fx.setOpacity(0); self.setGraphicsEffect(fx)
-        a = QPropertyAnimation(fx, b"opacity", self); a.setDuration(240); a.setStartValue(0); a.setEndValue(1)
-        a.setEasingCurve(QEasingCurve.OutCubic); a.finished.connect(lambda: self.setGraphicsEffect(None)); a.start()
-        self._anim = a
+        if animate:                                       # (messages that come back into view while scrolling appear instantly)
+            fx = QGraphicsOpacityEffect(self); fx.setOpacity(0); self.setGraphicsEffect(fx)
+            a = QPropertyAnimation(fx, b"opacity", self); a.setDuration(240); a.setStartValue(0); a.setEndValue(1)
+            a.setEasingCurve(QEasingCurve.OutCubic); a.finished.connect(lambda: self.setGraphicsEffect(None)); a.start()
+            self._anim = a
 
     def enterEvent(self, e):
         self.copy_btn.show(); super().enterEvent(e)

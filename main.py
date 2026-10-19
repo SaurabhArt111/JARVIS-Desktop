@@ -108,7 +108,7 @@ class Runtime(QObject):
         w.settingsApplied.connect(self.reload)
         w.iconChanged.connect(self._apply_icon)
         w.islandToggled.connect(lambda on: i.reload_settings())
-        i.submitText.connect(lambda t: e.submit(t, "text"))
+        i.submitText.connect(lambda t: e.submit(t, "island"))
         i.micRequested.connect(e.activate)
         i.stopRequested.connect(e.stop_speaking)
         i.openChatRequested.connect(self.show_chat)

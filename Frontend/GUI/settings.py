@@ -20,8 +20,8 @@ from .widgets import Card, IconButton, Pill, Spinner, Switch
 
 VOICES = ["en-GB-RyanNeural", "en-GB-SoniaNeural", "en-US-GuyNeural", "en-US-JennyNeural", "en-US-AriaNeural", "en-IN-PrabhatNeural",
           "en-IN-NeerjaNeural", "en-AU-WilliamNeural", "en-CA-LiamNeural"]
-SECTIONS = [("general", "General", "user"), ("ai", "AI", "cpu"), ("voice", "Voice & microphone", "mic"), ("island", "Island & browser", "maximize"),
-            ("look", "Appearance", "sun"), ("safety", "Safety & data", "shield")]
+SECTIONS = [("general", "General", "user"), ("ai", "AI", "cpu"), ("voice", "Voice & microphone", "mic"), ("audio", "Audio ducking", "volume-2"),
+            ("images", "Images", "image"), ("island", "Island & browser", "maximize"), ("look", "Appearance", "sun"), ("safety", "Safety & data", "shield")]
 
 
 class Segmented(QWidget):
@@ -107,6 +107,7 @@ class SettingsPage(QWidget):
     saved = pyqtSignal()
     themePreview = pyqtSignal(str, str, str)
     goDevice = pyqtSignal()
+    goCustomize = pyqtSignal()
     toast = pyqtSignal(str, str, str)
     # worker -> UI
     diagDone = pyqtSignal(list)
@@ -162,6 +163,7 @@ class SettingsPage(QWidget):
         rw = QWidget(); rw.setLayout(right); root.addWidget(rw, 1)
 
         self._build()
+        self.scroll.verticalScrollBar().valueChanged.connect(self._spy)
         self._loading = False
         self.diagDone.connect(self._show_diag)
         self.ollamaInfo.connect(self._show_ollama)
@@ -249,6 +251,13 @@ class SettingsPage(QWidget):
         self._add(c, self._combo("ChatProvider", "Preferred for chat", "Which AI answers your questions first.", ["auto", "groq", "cohere", "ollama", "openai"], width=180))
         self._add(c, self._combo("DecisionProvider", "Preferred for understanding commands", "The 'router' that decides what you meant. Cohere is often best here.",
                                  ["auto", "cohere", "groq", "ollama", "openai"], width=180))
+        bc0 = self._card("ai_brain", "One brain, many tools", "zap")
+        self._add(bc0, self._switch("AgentMode", "Everything goes to the chat AI first",
+                                    "The AI reads what you said (fixing speech-recognition slips), decides, and calls tools - open apps, windows, reminders, notes, timers, music, search, images. "
+                                    "It can do several things in one request and answer questions in the same breath. Off = the older layered routing.", True), divider=False)
+        self._add(bc0, self._switch("AgentFallback", "Keep simple commands working offline",
+                                    "If no AI can be reached, a built-in parser still runs plain commands (open, volume, timers, reminders) instead of failing.", True))
+        self._add(bc0, self._combo("AgentMaxSteps", "Most tool rounds per request", "A safety limit so a confused AI can never loop for long. 6 is plenty.", ["3", "4", "6", "8", "10"], width=100))
         for name, label, helptxt in (("groq", "Groq", "Very fast. Free key at console.groq.com."), ("cohere", "Cohere", "Good at understanding commands. Free trial key at dashboard.cohere.com.")):
             pc = self._card("ai_" + name, label, None)
             top = QHBoxLayout()
@@ -313,7 +322,6 @@ class SettingsPage(QWidget):
         self._add(oc, self._text("OpenAIBaseURL", "Base URL", "Only change this for a different OpenAI-compatible service."))
         self._add(oc, self._text("OpenAIModel", "Model", "Model name for that service."))
         self._add(oc, self._text("SerpAPIKey", "SerpAPI key", "Optional better web search. DuckDuckGo is used without it.", True))
-        self._add(oc, self._text("HuggingFaceAPIKey", "Hugging Face key", "Needed only for “generate image …”.", True))
         dc = self._card("ai_diag", "Diagnostics", "activity")
         dr = QHBoxLayout(); b = QPushButton("Run full check"); b.setProperty("kind", "primary"); b.setCursor(Qt.PointingHandCursor)
         b.setToolTip("Run full check\nTests every AI service, shows which models work and the exact reason for any failure.")
@@ -360,11 +368,50 @@ class SettingsPage(QWidget):
         self._add(c, self._switch("SpeakReminders", "Speak reminders and timers", "When a reminder or timer goes off, say it out loud (for example “Reminder: call mom”).", True))
         self._add(c, self._switch("SpeakReplies", "Speak replies to typed messages", "Voice requests are always answered out loud. Turn this on to hear typed ones too.", False))
 
+        # ---------------- Audio & ducking
+        c = self._card("audio", "Audio ducking", "volume-2")
+        self._add(c, self._switch("DuckEnabled", "Lower other sound while Jarvis speaks",
+                                  "Music, videos, calls and games fade down so Jarvis is easy to hear, then smoothly return to exactly where they were. Jarvis's own voice is never lowered.", True), divider=False)
+        self._add(c, self._combo("DuckLevel", "Other sound drops to", "Percent of its normal volume that other apps keep while Jarvis talks. Lower = quieter background.",
+                                 ["0", "10", "20", "30", "40", "50", "60"], width=100))
+        self._add(c, self._combo("DuckFadeMs", "Fade time (ms)", "How long the fade down and back up takes. Longer feels gentler.", ["150", "250", "350", "500", "800", "1200"], width=100))
+        self._add(c, self._switch("DuckWhileListening", "Also lower it while I'm listening", "Helps the microphone hear you over loud music. Off by default.", False))
+        tr = QHBoxLayout()
+        tb = QPushButton("Test ducking"); tb.setProperty("kind", "ghost"); tb.setCursor(Qt.PointingHandCursor)
+        tb.setToolTip("Test ducking\nPlay some music, then press this: Jarvis speaks and the music dips and returns.")
+        tb.clicked.connect(self._test_duck)
+        tr.addWidget(tb); tr.addStretch()
+        tw2 = QWidget(); tw2.setLayout(tr)
+        self._add(c, Row("Try it", "Play a song or video first. If you quit Jarvis mid-sentence, your volumes are restored at the next start.", tw2, "duck test audio"))
+
+        # ---------------- Images
+        c = self._card("images", "Image generation", "image")
+        self._add(c, self._seg("ImageProvider", "Service", "Auto tries Hugging Face first (best quality, needs a key) and falls back to the free Pollinations service.", ["auto", "huggingface", "pollinations"]), divider=False)
+        self._add(c, self._seg("ImageQuality", "Quality", "Best starts with Qwen-Image 2512, then FLUX.1-dev, Z-Image-Turbo and FLUX.1-schnell. Fast starts with FLUX.1-schnell.", ["best", "fast"]))
+        self._add(c, self._text("ImageModel", "Use one specific model", "Optional Hugging Face model id, e.g. black-forest-labs/FLUX.1-dev. Empty = the automatic ladder above.", ph="Automatic", width=260))
+        self._add(c, self._combo("ImageCount", "Variations per request", "How many pictures each request makes (they are generated one after another).", ["1", "2", "3", "4"], width=100))
+        self._add(c, self._combo("ImageSize", "Picture size (px)", "Length of the longest side. Bigger = more detail, slower.", ["768", "1024", "1280", "1536"], width=100))
+        self._add(c, self._switch("ImageAnimation", "Show the dot-matrix animation", "The animation on the island and in chat while a picture is being made, and the dissolve into the finished image.", True))
+        self._add(c, self._switch("ImageAutoOpen", "Also open finished pictures in my viewer", "They always appear in the chat and on the island. This additionally opens the file.", False))
+        self._add(c, self._text("HuggingFaceAPIKey", "Hugging Face key", "Free at huggingface.co/settings/tokens (enable “Inference Providers”). Without it Jarvis uses Pollinations.", True))
+        self._add(c, self._text("PollinationsAPIKey", "Pollinations key (optional)", "Raises the free service's limits. Get one at enter.pollinations.ai.", True))
+        ir = QHBoxLayout()
+        ib = QPushButton("Open pictures folder"); ib.setProperty("kind", "ghost"); ib.setCursor(Qt.PointingHandCursor)
+        ib.setToolTip("Open pictures folder\nEvery generated picture is saved here and never overwritten.")
+        ib.clicked.connect(lambda: (DATA_DIR / "Images").mkdir(parents=True, exist_ok=True) or self._open(DATA_DIR / "Images"))
+        ir.addWidget(ib); ir.addStretch()
+        iw = QWidget(); iw.setLayout(ir); c.body.addSpacing(8); c.body.addWidget(iw)
+
         # ---------------- Island & browser
         c = self._card("island", "Dynamic Island", "maximize")
         self._add(c, self._switch("IslandEnabled", "Enable the Dynamic Island", "The pill at the top of your screen that listens, thinks and shows answers.", True))
         self._add(c, self._switch("IslandMini", "Always show the mini island", "A small pill that stays at the top of your screen. Click it to type, double-click it to open Jarvis.", True))
         self._add(c, self._combo("IslandDisplay", "Show on display", "cursor = whichever screen your mouse is on.", ["cursor", "primary", "1", "2", "3", "4"], width=160))
+        cb = QPushButton("Design the island…"); cb.setProperty("kind", "ghost"); cb.setCursor(Qt.PointingHandCursor)
+        cb.setToolTip("Design the island\nShape (pill or notch), idle display, listening look, sizes and the chat fold-back time live on the Customize page.")
+        cb.clicked.connect(self.goCustomize.emit)
+        cw2 = QWidget(); cl2 = QHBoxLayout(cw2); cl2.setContentsMargins(0, 0, 0, 0); cl2.addWidget(cb)
+        self._add(c, Row("Look & behaviour", "Pill or notch, beat wave, orb-only listening, sizes, chat fold-back time and widgets.", cw2, "island shape notch pill wave orb size chat collapse"))
         bc = self._card("browser", "Browser tasks", "globe")
         self._add(bc, self._seg("BrowserMode", "When a task opens a website", "Countdown = the island shows it and opens in 3 s. Ask = wait for you. Direct = open immediately.",
                                 ["countdown", "ask", "direct"]), divider=False)
@@ -390,11 +437,17 @@ class SettingsPage(QWidget):
         msg = QLabel("Deleting is permanently switched off. Jarvis cannot delete, erase, uninstall or clear files, folders, apps, history or data - "
                      "by voice, text or through the AI. New files never overwrite old ones, and closing an app only asks it to close, so you're still asked to save.")
         msg.setWordWrap(True); msg.setFont(theme.font(10))
-        c.body.addWidget(msg); c.body.addSpacing(10)
+        c.body.addWidget(msg); c.body.addSpacing(8)
+        prot = QLabel("Also protected: terminals (Command Prompt, PowerShell, Windows Terminal) are never closed or typed into - closing one could stop Jarvis itself. "
+                      "Jarvis never closes, opens-for-editing, searches or changes anything inside C:\\Windows (System32) or other system windows.")
+        prot.setWordWrap(True); prot.setFont(theme.font(10)); prot.setProperty("role", "muted")
+        c.body.addWidget(prot); c.body.addSpacing(10)
         br = QHBoxLayout()
         for text, tip, fn in (("Open data folder", "Open data folder\nChats, notes, reports and generated files.", lambda: self._open(DATA_DIR)),
                               ("Open log folder", "Open log folder\njarvis.log has details if something goes wrong.", lambda: self._open(LOG_DIR)),
-                              ("Device report", "Device report\nSee your full computer configuration.", self.goDevice.emit)):
+                              ("Device report", "Device report\nSee your full computer configuration.", self.goDevice.emit),
+                              ("Export settings", "Export settings\nSave your settings (without API keys) to a file you can keep or move to another PC.", self._export_settings),
+                              ("Import settings", "Import settings\nLoad settings from a file made by Export. Your API keys are never touched.", self._import_settings)):
             b = QPushButton(text); b.setProperty("kind", "ghost"); b.setCursor(Qt.PointingHandCursor); b.setToolTip(tip); b.clicked.connect(fn); br.addWidget(b)
         br.addStretch(); w = QWidget(); w.setLayout(br); c.body.addWidget(w)
         self.body.addStretch(1)
@@ -414,6 +467,50 @@ class SettingsPage(QWidget):
             b.setStyleSheet(f"QPushButton{{text-align:left; border:none; border-radius:10px; padding:9px 12px; font-weight:{600 if on else 400};"
                             f"background:{theme.C['hover'] if on else 'transparent'}; color:{theme.C['accent'] if on else theme.C['text']};}}"
                             f"QPushButton:hover{{background:{theme.C['hover']};}}")
+
+    def _spy(self, _v=0):
+        """Highlight the section you are reading in the left list."""
+        y = self.scroll.verticalScrollBar().value() + 60
+        active = SECTIONS[0][0]
+        for key, _label, _ic in SECTIONS:
+            c = self.cards.get(key)
+            if c is not None and c.isVisible() and c.pos().y() <= y:
+                active = key
+        self._style_nav(active)
+
+    def _test_duck(self):
+        import threading
+        from Backend import TextToSpeech
+        threading.Thread(target=lambda: TextToSpeech.speak("Testing audio ducking. Other sound should drop while I speak, then come back."), daemon=True).start()
+
+    SECRET_KEYS = ("GroqAPIKey", "CohereAPIKey", "OpenAIAPIKey", "SerpAPIKey", "HuggingFaceAPIKey", "PollinationsAPIKey", "PORCUPINE_ACCESS_KEY")
+
+    def _export_settings(self):
+        import json
+        path = DATA_DIR / "settings-export.json"
+        data = {k: self._val(k) for k in self.f if k not in self.SECRET_KEYS}
+        try:
+            path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            self.toast.emit("ok", "Settings exported", f"{path.name} (no API keys) is in your data folder.")
+            self._open(DATA_DIR)
+        except Exception as e:
+            self.toast.emit("error", "Couldn't export", str(e)[:120])
+
+    def _import_settings(self):
+        import json
+        from PyQt5.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, "Import Jarvis settings", str(DATA_DIR), "Settings (*.json)", options=QFileDialog.DontUseNativeDialog)
+        if not path:
+            return
+        try:
+            data = json.loads(open(path, encoding="utf-8").read())
+            ok = {k: str(v) for k, v in data.items() if k in self.f and k not in self.SECRET_KEYS}
+            Config.save(ok)
+            self.revert()
+            self.toast.emit("ok", "Settings imported", f"{len(ok)} settings applied. Review them and press Save to keep them.")
+            self._touch()
+        except Exception as e:
+            self.toast.emit("error", "Couldn't import", str(e)[:120])
 
     def _goto(self, key):
         card = self.cards.get(key)

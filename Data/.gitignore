@@ -28,3 +28,7 @@ Sound/reminders/*
 # Reminders (and the backup Jarvis makes if the file is ever damaged)
 reminders.json
 reminders.json.corrupt-*
+
+# DuckDuckGo search history and preferences
+duck_recovery.json
+prefs.json
