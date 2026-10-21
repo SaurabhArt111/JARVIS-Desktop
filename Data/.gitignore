@@ -32,3 +32,4 @@ reminders.json.corrupt-*
 # DuckDuckGo search history and preferences
 duck_recovery.json
 prefs.json
+settings-export.json
