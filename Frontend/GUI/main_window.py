@@ -154,7 +154,7 @@ class MainWindow(QMainWindow):
         self.engine = engine
         self.setWindowTitle("Jarvis HUD")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
-        self.resize(1380, 860); self.setMinimumSize(1060, 700)
+        self._fit_to_screen()
         central = Backdrop(); self.setCentralWidget(central)
         outer = QVBoxLayout(central); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
         self.title = TitleBar(self); outer.addWidget(self.title)
@@ -303,6 +303,17 @@ class MainWindow(QMainWindow):
         island_on = Config.flag("IslandEnabled", True)
         self.chat.on_result(r, auto=not island_on)        # the island owns the browser countdown when it is enabled
         self.home.set_live(r.text)
+
+    def _fit_to_screen(self):
+        """Default size 1380 x 860, but never bigger than the display it opens on (a smaller or highly scaled display made Windows refuse the
+        geometry and log 'Unable to set geometry'): the size and the minimum size are clamped to the usable area."""
+        from PyQt5.QtGui import QGuiApplication, QCursor
+        scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        a = scr.availableGeometry()
+        w, h = min(1380, a.width() - 24), min(860, a.height() - 24)
+        self.setMinimumSize(min(1060, w), min(700, h))
+        self.resize(w, h)
+        self.move(a.left() + (a.width() - w) // 2, a.top() + (a.height() - h) // 2)
 
     def _mute(self, muted):
         self.engine.set_muted(muted)

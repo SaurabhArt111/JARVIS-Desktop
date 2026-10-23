@@ -634,15 +634,16 @@ def t_message(args, ctx) -> Outcome:
     if not IS_WIN:
         return _fail("Messaging automation works on Windows only.", "send")
     kind = "telegram" if "tele" in app else "whatsapp"
-    try:
-        if kind == "telegram":
-            from Backend.TelegramMessage import send_telegram_message as fn
-        else:
-            from Backend.WhatsappMessage import send_whatsapp_message as fn
-    except Exception as e:
-        return _fail(f"Messaging isn't available: {e}", "send")
-    threading.Thread(target=fn, args=(to, text), daemon=True).start()
-    return Outcome(True, f"Sending the {kind.title()} message to {to}. The user should not touch the keyboard for a few seconds.",
+    from Backend import Messenger
+
+    def work():
+        ok, msg = Messenger.send(kind, to, text)          # checks focus before every key, never types into other windows
+        announce = getattr(ctx, "announce", None)
+        if announce:                                      # the REAL outcome is reported afterwards (the reply below only says it started)
+            announce(msg, ok, speak=not ok)
+    threading.Thread(target=work, daemon=True, name="messenger").start()
+    return Outcome(True, f"Started sending the {kind.title()} message to {to}. It takes several seconds; the real result is reported afterwards, so do not "
+                   "say it was sent - say it is being sent. Ask the user not to touch the keyboard meanwhile.",
                    Result(f"Sending your {kind.title()} message to {to}. Please don't touch the keyboard for a few seconds.", icon="send",
                           card={"type": "info", "title": f"{kind.title()} to {to}", "subtitle": text, "icon": "send"}))
 
@@ -709,10 +710,10 @@ def t_image(args, ctx) -> Outcome:
     ok, why = IG.available()
     if not ok:
         return _fail(why, "image")
-    job = IG.start(prompt, n=args.get("count") or None, style=_a(args, "style"), aspect=_a(args, "aspect", "shape"))
+    job = IG.start(prompt, n=args.get("count") or None, style=_a(args, "style"), aspect=_a(args, "aspect", "shape", "ratio", "orientation"))
     return Outcome(True, f"Image generation started (job {job.id}). It takes a little while; the picture appears in the chat and on the island when ready. "
                    "Do not describe the picture - you have not seen it.",
-                   Result("On it - I'm creating that image now.", icon="image", card={"type": "generating", "prompt": prompt, "job": job.id},
+                   Result("On it - I'm creating that image now.", icon="image", card={"type": "generating", "prompt": prompt, "job": job.id, "size": list(job.size)},
                           extra={"job": job.id}))
 
 
@@ -816,6 +817,26 @@ HANDLERS = {"open": t_open, "close": t_close, "play": t_play, "media": t_media, 
             "save_document": t_save_document, "image": t_image, "keyboard": t_keyboard, "calculate": t_calculate, "jarvis": t_jarvis}
 
 ACTION_TOOLS = {"open", "close", "play", "window", "system", "message", "call", "save_document", "image", "keyboard", "search_in_browser", "jarvis", "timer", "reminder", "note", "media"}
+
+
+_LEAD = r"^\W*(?:(?:hey|ok|okay|hi|yo)[\s,]+)?(?:jarvis[\s,]+)?(?:please[\s,]+)?(?:(?:can|could|would|will) you[\s,]+(?:please[\s,]+)?)?(?:go ahead and[\s,]+)?"
+_DO = re.compile(_LEAD + r"(?:open|launch|close|quit|play|pause|resume|skip|next|previous|mute|unmute|set|turn|raise|lower|increase|decrease|remind|snap|"
+                 r"minimi[sz]e|maximi[sz]e|take|lock|put|move|switch|type|press|scroll|send|call|start|save|generate|draw|add|stop|show)\b|"
+                 r"^\W*(?:make|create)\s+(?:me\s+)?(?:a|an|the)?\s*(?:note|image|picture|photo|reminder|timer|alarm|screenshot)\b", re.I)
+_ASK = re.compile(r"\b(?:my|the)\s+(?:reminders?|notes?|timers?|battery|clipboard|windows|displays?|pc|computer|system|cpu|ram|memory|disk|gpu)\b|"
+                  r"\b(?:which|what)(?:'s|\s+is|\s+song|\s+music)?\s+(?:song|music|track|playing)\b|\bwhat(?:'s|\s+is)\s+(?:playing|on my)\b|\bweather\b|"
+                  r"\b(?:is|are) there (?:any|a)\s+(?:reminders?|alarm|notes?)\b|\bany (?:reminders?|alarms?)\b", re.I)
+
+
+def needs_tool(text: str) -> bool:
+    """True when the request can only be done (or truthfully answered) by a tool: 'set the volume to 40', 'what are my reminders?'.
+    The agent uses it to refuse a plain-text reply to such a request (the AI sometimes says 'done' without doing anything)."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if _DO.search(t) or _ASK.search(t):
+        return True
+    return bool(re.search(r"\b(?:side by side|next to each other|snap (?:it|them)|full ?screen)\b", t, re.I))
 
 
 def execute(name: str, args: dict, ctx) -> Outcome:

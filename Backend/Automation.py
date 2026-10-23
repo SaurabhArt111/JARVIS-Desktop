@@ -489,13 +489,12 @@ def send_message(kind: str, rest: str) -> Result:
     contact, message = m.group(1).strip(":"), m.group(2).strip()
     if not IS_WIN:
         return Result.error("Messaging automation works on Windows only.")
-    try:
-        if kind == "telegram":
-            from Backend.TelegramMessage import send_telegram_message as fn
-        else:
-            from Backend.WhatsappMessage import send_whatsapp_message as fn
-    except Exception as e:
-        return Result.error(f"Messaging isn't available: {e}")
-    threading.Thread(target=fn, args=(contact, message), daemon=True).start()
+    from Backend import Messenger
     return Result(f"Sending your {kind.title()} message to {contact}. Please don't touch the keyboard for a few seconds.",
-                  icon="send", card={"type": "info", "title": f"{kind.title()} to {contact}", "subtitle": message, "icon": "send"})
+                  icon="send", card={"type": "info", "title": f"{kind.title()} to {contact}", "subtitle": message, "icon": "send"},
+                  extra={"background": lambda announce: _send_in_background(Messenger, kind, contact, message, announce)})
+
+
+def _send_in_background(Messenger, kind, contact, message, announce):
+    ok, text = Messenger.send(kind, contact, message)
+    announce(text, ok)

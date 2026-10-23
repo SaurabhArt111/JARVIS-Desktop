@@ -96,6 +96,8 @@ DEFAULTS = {
     "IslandChatCollapse": "4",      # seconds of inactivity before the island chat folds back into the pill (0 = never)
     "IslandSpeak": "Off",           # speak the answers to messages typed in the island chat (the speaker button there)
     "VoiceMuted": "Off",            # Jarvis's voice is muted everywhere (title-bar speaker / island speaker)
+    "WakeSensitivity": "medium",    # low | medium | high - how readily the wake word fires
+    "IslandStreamSync": "On",       # video on the island's display: the island becomes the StreamSync bar
     "IslandWidgetsOnAsk": "On",     # weather / system / reminders / music answers appear as island widgets
 
     # ---- images

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Wake-word helpers (text matching, incomplete-sentence detection, optional Porcupine)."""
 import re
+import time
 
 from Backend import Config
 from Backend.Config import VOICE_DIR, log
@@ -70,3 +71,98 @@ class Porcupine:
         except Exception:
             pass
         self.p = None
+
+
+class OpenWakeWord:
+    """Free, fully offline, low-power wake word (https://github.com/dscripka/openWakeWord): a tiny ONNX network that scores every 80 ms of
+    audio. Same interface as Porcupine (fed 512-sample int16 frames by the AudioHub, which owns the ONE microphone stream - so there is no
+    hand-off fight between the wake engine and the speech-to-text stage). Say "Hey Jarvis". Put your own trained model at
+    Frontend/Voice/jarvis.onnx to use another phrase."""
+    NAME = "openwakeword"
+    CHUNK = 1280                                     # 80 ms at 16 kHz: what the model wants per step
+    THRESHOLDS = {"low": 0.70, "medium": 0.50, "high": 0.35}
+
+    def __init__(self):
+        self.m = None
+        self.frame_length = 512
+        self._buf = []
+        self._n = 0
+        self._last = 0.0
+        self._np = None
+        self.threshold = 0.5
+
+    def _model_name(self):
+        for ext in ("onnx", "tflite"):
+            p = VOICE_DIR / f"jarvis.{ext}"
+            if p.exists():
+                return str(p)
+        return "hey_jarvis"
+
+    def start(self) -> bool:
+        try:
+            import numpy as np
+            self._np = np
+            from openwakeword.model import Model
+        except Exception as e:
+            log.info("OpenWakeWord not installed (%s) - pip install openwakeword", e)
+            return False
+        name = self._model_name()
+        self.threshold = self.THRESHOLDS.get(Config.get("WakeSensitivity", "medium").lower(), 0.5)
+        for attempt in (1, 2):
+            try:
+                self.m = Model(wakeword_models=[name], inference_framework="onnx")
+                log.info("wake word: OpenWakeWord ready (%s, threshold %.2f)", name, self.threshold)
+                return True
+            except Exception as e:
+                if attempt == 1 and name == "hey_jarvis":
+                    try:                                  # first run: fetch the (small) pre-trained models once
+                        import openwakeword.utils as owu
+                        log.info("OpenWakeWord: downloading its models (one time) ...")
+                        owu.download_models(["hey_jarvis"])
+                        continue
+                    except Exception as e2:
+                        log.info("OpenWakeWord model download failed: %s", e2)
+                log.info("OpenWakeWord could not start (%s) - using speech wake word", e)
+                return False
+        return False
+
+    def process(self, frame) -> bool:
+        np = self._np
+        try:
+            self._buf.append(np.asarray(frame, dtype=np.int16))
+            self._n += len(frame)
+            if self._n < self.CHUNK:
+                return False
+            data = np.concatenate(self._buf)
+            audio, rest = data[:self.CHUNK], data[self.CHUNK:]           # keep the remainder: it is one continuous stream
+            self._buf, self._n = ([rest] if len(rest) else []), len(rest)
+            scores = self.m.predict(audio)
+            hit = any(float(v) >= self.threshold for v in scores.values())
+            now = time.time()
+            if hit and now - self._last > 1.5:             # one wake-up per phrase, not one per 80 ms of it
+                self._last = now
+                try:
+                    self.m.reset()
+                except Exception:
+                    pass
+                return True
+        except Exception:
+            log.debug("openwakeword process failed", exc_info=True)
+        return False
+
+    def stop(self):
+        self.m = None
+
+
+def make_engine():
+    """The wake engine to use (or None -> the speech fallback), as (engine, name). Order for 'auto': Porcupine (needs a key) -> OpenWakeWord -> speech."""
+    pref = Config.get("WakeEngine", "auto").lower()
+    if pref in ("auto", "porcupine"):
+        p = Porcupine()
+        if p.start():
+            return p, "porcupine"
+    if pref in ("auto", "openwakeword"):
+        o = OpenWakeWord()
+        if o.start():
+            return o, "openwakeword"
+    return None, "off" if pref == "off" else "speech"

@@ -26,6 +26,9 @@ winrt-Windows.Foundation; sys_platform == "win32"
 winrt-Windows.Foundation.Collections; sys_platform == "win32"
 winrt-Windows.Storage.Streams; sys_platform == "win32"
 huggingface_hub
+# Siri-style low-power wake word (free, offline): say "Hey Jarvis"
+openwakeword
+onnxruntime
 # Development (tests): pip install pytest
 # Optional - uncomment to enable
 # pvporcupine pvrecorder        # offline wake word (needs PORCUPINE_ACCESS_KEY)

@@ -349,8 +349,8 @@ class CustomizePage(QWidget):
 
     def _choose_image(self):
         try:      # Qt's own dialog (the native Windows one can trip over another library's COM apartment)
-            path, _ = QFileDialog.getOpenFileName(self, "Choose a picture for the Jarvis icon", os.path.expanduser("~"),
-                                                  "Pictures (*.png *.jpg *.jpeg *.bmp *.webp);;All files (*)", options=QFileDialog.DontUseNativeDialog)
+            from . import dialogs
+            path = dialogs.open_file(self, "Choose a picture for the Jarvis icon", os.path.expanduser("~"), "Pictures (*.png *.jpg *.jpeg *.bmp *.webp);;All files (*)")
         except Exception:
             return
         if not path:

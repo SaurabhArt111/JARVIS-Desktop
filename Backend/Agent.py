@@ -52,6 +52,20 @@ def _pick_card(outs):
     return best
 
 
+def garbled(text: str) -> bool:
+    """Degenerate model output (a wall of dots, one word repeated, mostly punctuation) - never show or speak it."""
+    t = (text or "").strip()
+    if len(t) < 30:
+        return False
+    alnum = sum(c.isalnum() for c in t)
+    if alnum / len(t) < 0.45:
+        return True
+    if re.search(r"(?:\.{2,}\s*){6,}|(.)\1{14,}", t):
+        return True
+    words = re.findall(r"\w+", t.lower())
+    return len(words) >= 12 and len(set(words)) / len(words) < 0.2
+
+
 def _fallback_text(outs) -> str:
     return " ".join(o.result.text if (o.result and o.result.text) else o.text for o in outs[-3:] if o.text) or "Done."
 
@@ -62,14 +76,24 @@ def run(text: str, ctx, on_step=None, world: str = "") -> Result:
     messages += Chatbot.recent(Chatbot.CONTEXT_TURNS)
     messages.append({"role": "user", "content": text})
     outs, seen, final, nudged = [], set(), "", False
-    called_any = False
+    called_any, forced = False, False
+    must_act = Tools.needs_tool(text)
 
     for step in range(max_steps):
-        msg = LLM.chat_tools(messages, Tools.SCHEMAS, temperature=0.3, max_tokens=900, timeout=35, role="agent")
+        msg = LLM.chat_tools(messages, Tools.SCHEMAS, temperature=0.3, max_tokens=900, timeout=35, role="agent", force=forced and not called_any)
         calls = [c for c in msg.tool_calls if (c.name, json.dumps(c.args, sort_keys=True)) not in seen]
 
         if not calls:
+            # The request obviously needs a tool ("set the volume to 40", "what are my reminders?") but the AI only talked: make it act.
+            if must_act and not called_any and not forced:
+                forced = True
+                log.info("agent: %r needs a tool but the AI only replied in words - requiring a tool call", text[:60])
+                messages.append({"role": "assistant", "content": msg.content or "(no tool called)"})
+                messages.append({"role": "user", "content": "(system note) That request needs a tool - nothing has happened yet. Call the right tool now."})
+                continue
             final = Chatbot.clean(msg.content)
+            if garbled(final):
+                final = _fallback_text(outs) if outs else "Sorry, I didn't get a clear answer from the AI there - please try again."
             if not final and outs:
                 final = _fallback_text(outs)
             # honesty guard: it SAYS it did something, but no tool ran in this whole turn
@@ -98,14 +122,19 @@ def run(text: str, ctx, on_step=None, world: str = "") -> Result:
             messages.append({"role": "tool", "tool_call_id": c.id, "name": c.name, "content": o.to_model()})
         called_any = True
 
+        # Pictures: the reply is fixed text (a second AI call here once produced a wall of dots) - the picture itself is the answer.
+        img = next((o for c, o in step_outs if c.name == "image" and o.ok and o.result), None)
+        if img is not None:
+            final = img.result.text
+            break
         # Fast path: the AI already worded the answer next to its tool calls and nothing needs reading back to it.
-        if msg.content.strip() and all(c.name in Tools.ACTION_TOOLS and o.ok and not o.info for c, o in step_outs):
+        if msg.content.strip() and not garbled(msg.content) and all(c.name in Tools.ACTION_TOOLS and o.ok and not o.info for c, o in step_outs):
             final = Chatbot.clean(msg.content)
             break
     else:
         final = final or _fallback_text(outs)
 
-    if not final:
+    if not final or garbled(final):
         final = _fallback_text(outs) if outs else "I didn't catch that - could you say it again?"
     return _compose(final, outs, called_any)
 

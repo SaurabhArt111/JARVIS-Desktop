@@ -19,7 +19,7 @@ import numpy as np
 
 from Backend import Config, Health
 from Backend.Config import log
-from Backend.Wake import Porcupine, extract_command, is_dangling
+from Backend.Wake import extract_command, is_dangling, make_engine
 
 RATE, FRAME = 16000, 512
 FRAME_S = FRAME / RATE
@@ -283,10 +283,10 @@ class AudioHub:
             try:
                 src = self._source_factory()
                 self.device_name = getattr(src, "name", "microphone")
-                self._porc = Porcupine()
-                use_porc = Config.get("WakeEngine", "auto").lower() in ("auto", "porcupine") and self._porc.start()
+                self._porc, wake_name = make_engine()                      # Porcupine -> OpenWakeWord -> (None: the speech fallback)
+                use_porc = self._porc is not None
                 eng = Config.get("WakeEngine", "auto").lower()
-                self.on_wake_status("off" if eng == "off" else ("porcupine" if use_porc else "speech"))
+                self.on_wake_status(wake_name)
                 Health.ok("mic")
                 backoff = 2.0
                 self._set(LISTENING if self._listening_cmd else STANDBY, f"Using {self.device_name}")

@@ -6,7 +6,6 @@ actions. All functions return (ok: bool, message: str).
 """
 import contextlib
 import datetime
-import gc
 import os
 import subprocess
 import sys
@@ -45,6 +44,7 @@ def _com():
     COM is per-thread. Skills and the sliders run on worker threads, which have no COM apartment of their own, and a
     COM object released after CoUninitialize (or used from the wrong thread) is what raises RPC_E_WRONG_THREAD
     (0x8001010e). Every COM call below therefore lives inside this scope and drops its interface pointers before leaving it.
+    Avoid forcing a process-wide garbage collection here: it can finalize interfaces owned by other threads.
     """
     if not IS_WIN:
         yield
@@ -59,7 +59,6 @@ def _com():
     try:
         yield
     finally:
-        gc.collect()                         # release interface pointers while COM is still alive
         if inited:
             try:
                 comtypes.CoUninitialize()

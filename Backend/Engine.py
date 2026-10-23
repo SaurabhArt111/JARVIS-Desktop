@@ -134,6 +134,14 @@ class Engine(QObject):
             TextToSpeech.stop()
         self.mutedChanged.emit(self.muted)
 
+    def announce(self, text: str, ok: bool = True, speak: bool = True, icon: str = "message-circle"):
+        """Report something that finished AFTER the reply (a sent message, a failed automation): shown on the island and in the chat, and spoken
+        when asked to. Safe to call from any thread."""
+        result = Result(text, ok=ok, icon=icon if ok else "alert-triangle", kind="action" if ok else "error")
+        result.speak = speak
+        self.activity.emit(result.icon, text[:90], ok)
+        self._deliver(result, "voice" if speak else "text")
+
     def _on_track(self, tr):
         self.track = tr
         self.nowPlaying.emit(tr)
@@ -302,6 +310,9 @@ class Engine(QObject):
                 if result.kind == "action" and result.ok:
                     self.dialog.note_action(result.text[:140].rstrip("."))
             self._deliver(result, source)
+            bg = result.extra.get("background")                      # work that finishes later and reports its real outcome (messages ...)
+            if callable(bg):
+                threading.Thread(target=bg, args=(self.announce,), daemon=True, name="background-task").start()
             if result.extra.get("expect_reply") and source in ("voice", "wake"):
                 threading.Timer(1.0, self._listen_for_answer).start()       # a question was asked: listen for the answer without the wake word
         finally:

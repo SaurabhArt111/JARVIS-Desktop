@@ -37,6 +37,7 @@ class Session:
     key = ""
     name = ""
     pid = 0
+    own = False
 
     def get(self) -> float:
         raise NotImplementedError
@@ -45,23 +46,55 @@ class Session:
         raise NotImplementedError
 
 
+OWN_NAMES = {"python.exe", "pythonw.exe", "python3.exe", "py.exe", "jarvis.exe", "pythonservice.exe"}
+
+
+def own_identity():
+    """What counts as 'Jarvis' for audio: this process, everything it started, everything that started it (a venv python.exe shim, run_jarvis.bat's
+    cmd, a terminal or IDE), and the interpreter's executable. Windows can attribute Jarvis's voice to ANY of these, not just os.getpid()."""
+    pids, exes = {os.getpid()}, set()
+    for e in (sys.executable, getattr(sys, "base_executable", ""), getattr(sys, "_base_executable", "")):
+        if e:
+            exes.add(os.path.normcase(os.path.abspath(e)))
+    try:
+        import psutil
+        me = psutil.Process()
+        pids |= {p.pid for p in me.parents()}
+        pids |= {c.pid for c in me.children(recursive=True)}
+    except Exception:
+        pass
+    return pids, exes
+
+
+def is_own_process(pid, name, exe, own_pids, own_exes) -> bool:
+    """True when this audio session belongs to Jarvis and must NEVER be ducked (ducking it would make Jarvis's own voice quieter)."""
+    if pid in (0, None) or pid in own_pids:
+        return True
+    n = (name or "").lower()
+    if n in OWN_NAMES:
+        return True
+    return bool(exe) and os.path.normcase(os.path.abspath(exe)) in own_exes
+
+
 class PycawBackend:
     """Reads / writes per-app volumes through pycaw. Lives on (and must be used from) the ducker's thread."""
 
-    def sessions(self):
+    def sessions(self, include_own=False):
+        """Other apps' audio sessions (and, with include_own, Jarvis's own, marked .own) on the default output device."""
         from pycaw.pycaw import AudioUtilities
-        me = os.getpid()
-        children = set()
-        try:
-            import psutil
-            children = {c.pid for c in psutil.Process(me).children(recursive=True)}
-        except Exception:
-            pass
+        own_pids, own_exes = own_identity()
         out = []
         for s in AudioUtilities.GetAllSessions():
             try:
+                pid = s.ProcessId
                 proc = s.Process
-                if proc is None or s.ProcessId in (0, me) or s.ProcessId in children:
+                name = proc.name().lower() if proc is not None else ""
+                try:
+                    exe = proc.exe() if proc is not None else ""
+                except Exception:
+                    exe = ""
+                own = is_own_process(pid, name, exe, own_pids, own_exes)
+                if (own and not include_own) or (proc is None and not own):
                     continue
                 vol = s.SimpleAudioVolume
                 if vol is None:
@@ -70,7 +103,9 @@ class PycawBackend:
                     inst = s.InstanceIdentifier or ""
                 except Exception:
                     inst = ""
-                out.append(_PycawSession(f"{s.ProcessId}:{inst}", proc.name().lower(), s.ProcessId, vol))
+                se = _PycawSession(f"{pid}:{inst}", name or "system", pid, vol)
+                se.own = own
+                out.append(se)
             except Exception:
                 continue
         return out
@@ -101,6 +136,7 @@ class Ducker:
         self.factor = 1.0                  # current ducking factor applied (1.0 = untouched)
         self._held = {}                    # key -> [session, original]
         self.active = False
+        self._warned_empty = False
 
     # ------------------------------------------------------------------ config
     @staticmethod
@@ -217,10 +253,12 @@ class Ducker:
             log.info("ducking: could not read audio sessions: %s", e)
             return
         added = False
+        newly = []
         for s in sessions:
             if s.key in self._held:
                 self._held[s.key][0] = s                  # fresh COM object for the same stream
                 continue
+            newly.append(s.name)
             try:
                 orig = s.get()
             except Exception:
@@ -230,6 +268,10 @@ class Ducker:
             added = True
         if added:
             self._write_recovery()
+            log.info("ducking: lowering %s to %d%% (Jarvis's own audio is left alone)", ", ".join(sorted(set(newly))), int(self.level() * 100))
+        elif not sessions and not self._held and not self._warned_empty:
+            self._warned_empty = True                      # once per run: the most useful clue when ducking 'does nothing'
+            log.info("ducking: no other app is playing sound on the default output device right now")
 
     def _ramp(self, target):
         """Move the shared factor toward `target` using the configured fade time, then apply it to every held stream."""
@@ -300,6 +342,21 @@ def is_ducked() -> bool:
 
 def shutdown():
     _default.shutdown()
+
+
+def diagnose():
+    """What the ducker sees right now (for Settings > Test ducking and the log): [{'name', 'pid', 'volume', 'own'}]. Windows only."""
+    if not IS_WIN:
+        return []
+    try:
+        from Backend import SystemControl as SC
+        with SC._com():
+            rows = [{"name": s.name, "pid": s.pid, "volume": round(s.get(), 2), "own": s.own} for s in PycawBackend().sessions(include_own=True)]
+        log.info("ducking diagnose: %s", rows)
+        return rows
+    except Exception as e:
+        log.warning("ducking diagnose failed: %s", e)
+        return []
 
 
 def recover():

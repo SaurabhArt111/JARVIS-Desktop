@@ -352,8 +352,12 @@ class SettingsPage(QWidget):
         self.heard = QLabel(""); self.heard.setProperty("role", "muted"); self.heard.setFont(theme.font(9)); self.heard.setMaximumWidth(300); self.heard.setWordWrap(True); tl.addWidget(self.heard)
         self.mic_status = QLabel(""); self.mic_status.setProperty("role", "muted"); self.mic_status.setFont(theme.font(9)); tl.addWidget(self.mic_status)
         self._add(c, Row("Check it works", "Press the button and speak. The bar shows your voice level.", tw, "test microphone level"))
-        self._add(c, self._seg("WakeEngine", "Wake word method", "Speech = free but sends short clips to Google. Porcupine = fully offline (needs a free key). Off = hotkey / button only.",
-                               ["auto", "speech", "porcupine", "off"]))
+        self._add(c, self._seg("WakeEngine", "Wake word method",
+                               "Like Siri, a tiny always-on engine listens only for “Hey Jarvis” and wakes the speech recognizer after it hears it - so there are no speech-to-text "
+                               "calls and almost no CPU while idle. Auto = Porcupine if you have a key, else OpenWakeWord (free, offline: pip install openwakeword), else Speech "
+                               "(free but sends short clips to Google). Off = hotkey / button only.",
+                               ["auto", "openwakeword", "porcupine", "speech", "off"]))
+        self._add(c, self._seg("WakeSensitivity", "Wake word sensitivity", "High wakes more easily (and sometimes by mistake); low needs a clearer “Hey Jarvis”.", ["low", "medium", "high"]))
         self._add(c, self._text("PORCUPINE_ACCESS_KEY", "Porcupine access key", "Optional, from console.picovoice.ai. Enables the offline wake word.", True))
         self._add(c, self._text("InputLanguage", "Speech language", "en, hi, gu …  English is recommended for commands.", width=120))
         self._add(c, self._seg("STTEngine", "Speech recognition", "Google needs internet. Whisper runs offline (pip install faster-whisper).", ["google", "whisper"]))
@@ -479,9 +483,24 @@ class SettingsPage(QWidget):
         self._style_nav(active)
 
     def _test_duck(self):
+        """Shows exactly what the ducker can see (which apps would be lowered, which audio is Jarvis's own), then speaks."""
         import threading
-        from Backend import TextToSpeech
-        threading.Thread(target=lambda: TextToSpeech.speak("Testing audio ducking. Other sound should drop while I speak, then come back."), daemon=True).start()
+
+        def work():
+            from Backend import Ducking, TextToSpeech
+            rows = Ducking.diagnose()
+            others = sorted({r["name"].replace(".exe", "") for r in rows if not r["own"]})
+            mine = sorted({r["name"].replace(".exe", "") for r in rows if r["own"]})
+            if not Ducking.IS_WIN:
+                self.toast.emit("warn", "Windows only", "Audio ducking works through the Windows volume mixer.")
+            elif not rows:
+                self.toast.emit("warn", "No audio sessions found", "Windows reported no apps on the default output. Is pycaw installed (pip install pycaw comtypes)?")
+            elif not others:
+                self.toast.emit("info", "Nothing else is playing", "Start some music or a video, then test again. Jarvis's own audio: " + (", ".join(mine) or "not active") + " (protected).")
+            else:
+                self.toast.emit("ok", "Ducking will lower: " + ", ".join(others[:5]), "Jarvis's own audio (" + (", ".join(mine) or "python") + ") is never lowered.")
+            TextToSpeech.speak("Testing audio ducking. Other sound should drop while I speak, then come back.")
+        threading.Thread(target=work, daemon=True).start()
 
     SECRET_KEYS = ("GroqAPIKey", "CohereAPIKey", "OpenAIAPIKey", "SerpAPIKey", "HuggingFaceAPIKey", "PollinationsAPIKey", "PORCUPINE_ACCESS_KEY")
 
@@ -499,7 +518,8 @@ class SettingsPage(QWidget):
     def _import_settings(self):
         import json
         from PyQt5.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getOpenFileName(self, "Import Jarvis settings", str(DATA_DIR), "Settings (*.json)", options=QFileDialog.DontUseNativeDialog)
+        from . import dialogs
+        path = dialogs.open_file(self, "Import Jarvis settings", str(DATA_DIR), "Settings (*.json)")
         if not path:
             return
         try:
@@ -623,8 +643,8 @@ class SettingsPage(QWidget):
 
     def _add_browser(self):
         try:      # Qt's own dialog: the native Windows one talks COM and can trip over another library's COM apartment
-            path, _ = QFileDialog.getOpenFileName(self, "Choose a browser or app", "C:/Program Files", "Programs (*.exe);;All files (*)",
-                                                  options=QFileDialog.DontUseNativeDialog)
+            from . import dialogs
+            path = dialogs.open_file(self, "Choose a browser or app", "C:/Program Files", "Programs (*.exe);;All files (*)")
         except Exception:
             log.exception("file dialog failed")
             return

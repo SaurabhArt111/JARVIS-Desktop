@@ -93,3 +93,25 @@ def test_forced_model_and_quality_ladders():
     assert IG.ladder()[0].endswith("FLUX.1-schnell")
     Config.save({"ImageQuality": "best"})
     assert IG.ladder()[0] == "Qwen/Qwen-Image-2512"
+
+
+@pytest.mark.parametrize("text,expected", [("9:16", (9 / 16, 1.0)), ("16:9", (16 / 9, 1.0)), ("16 by 9", (16 / 9, 1.0)), ("4x3", (4 / 3, 1.0)), ("tall", (9, 16)), ("portrait", (9, 16)),
+                                           ("wide", (16, 9)), ("square", (1.0, 1.0)), ("1:1", (1, 1)), ("", None), ("something odd", None)])
+def test_aspect_names_and_ratios_are_understood(text, expected):
+    got = IG.parse_aspect(text)
+    assert (got is None) if expected is None else (got[0] / got[1] == pytest.approx(expected[0] / expected[1]))
+
+
+def test_ninesixteen_really_makes_a_tall_picture_and_the_shape_words_stay_out_of_the_prompt(monkeypatch, clean):
+    """Real log: 'make image of iron man ... wide view and 9:16 aspect ratio' came out square."""
+    seen = []
+    monkeypatch.setattr(requests, "get", lambda url, **k: (seen.append(requests.utils.unquote(url)), Resp())[1])
+    j = wait(IG.start("make image of iron man in a Space floating wide view and 9:16 aspect ratio"))
+    assert j.size == (576, 1024) and "width=576&height=1024" in seen[0]
+    assert "9:16" not in seen[0] and "aspect ratio" not in seen[0] and "iron man in a Space floating wide view" in seen[0]
+    assert clean[0]["type"] == "image_start" and clean[0]["size"] == (576, 1024)         # the UI knows the shape before the picture exists
+
+
+def test_a_wide_view_in_the_scene_is_not_a_wide_picture():
+    assert IG.prompt_aspect("a lion in a wide view of the savanna") is None
+    assert IG.prompt_aspect("a lion, portrait format") == IG.ASPECTS["portrait"]

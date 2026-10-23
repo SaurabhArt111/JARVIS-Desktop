@@ -52,7 +52,11 @@ STYLES = {
     "illustration": "polished digital illustration, rich colours, detailed",
     "pixel": "pixel art, 16-bit, crisp pixels, limited palette",
 }
-ASPECTS = {"square": (1.0, 1.0), "wide": (16, 9), "tall": (9, 16), "landscape": (16, 9), "portrait": (9, 16)}
+ASPECTS = {"square": (1.0, 1.0), "wide": (16, 9), "tall": (9, 16), "landscape": (16, 9), "portrait": (9, 16), "vertical": (9, 16), "horizontal": (16, 9),
+           "widescreen": (16, 9), "cinematic": (16, 9), "phone": (9, 16), "story": (9, 16), "reel": (9, 16), "banner": (3, 1), "poster": (2, 3), "1:1": (1, 1)}
+_RATIO = re.compile(r"(?<![\d.:])(\d{1,2}(?:\.\d+)?)\s*(?:[:/]|x|by)\s*(\d{1,2}(?:\.\d+)?)(?![\d:])", re.I)
+_RATIO_PHRASE = re.compile(r"[,;]?\s*(?:in\s+)?(?:an?\s+)?(?:\d{1,2}\s*(?:[:/]|x|by)\s*\d{1,2})\s*(?:aspect\s*ratio|ratio|format)?|"
+                           r"[,;]?\s*(?:in\s+)?(?:a\s+)?(?:portrait|landscape|vertical|horizontal|square)\s+(?:aspect\s*ratio|format|orientation|mode)", re.I)
 
 listeners = []               # callbacks(event: dict)
 
@@ -68,6 +72,7 @@ class Job:
     error: str = ""
     model: str = ""
     provider: str = ""
+    size: tuple = (1024, 1024)
     started: float = field(default_factory=time.time)
 
 
@@ -104,9 +109,38 @@ def ladder():
 
 
 # --------------------------------------------------------------------------------------- helpers
-def _size(aspect: str, side: int):
-    """Width/height for the requested shape, multiples of 64, around `side` px on the long edge."""
-    a, b = ASPECTS.get((aspect or "square").lower(), (1.0, 1.0))
+def parse_aspect(text: str):
+    """'9:16', '16 by 9', 'tall', 'portrait', 'wide' ... -> (a, b), or None when no shape was asked for. Ratios are kept within 1:3 .. 3:1."""
+    t = (text or "").strip().lower()
+    if not t:
+        return None
+    if t in ASPECTS:
+        return ASPECTS[t]
+    m = _RATIO.search(t)
+    if m:
+        a, b = float(m.group(1)), float(m.group(2))
+        if a > 0 and b > 0:
+            r = max(1 / 3.0, min(3.0, a / b))
+            return (r, 1.0)
+    for word, ab in ASPECTS.items():
+        if re.search(rf"\b{re.escape(word)}\b", t):
+            return ab
+    return None
+
+
+def prompt_aspect(prompt: str):
+    """A shape typed inside the prompt itself ('... 9:16 aspect ratio', '... in portrait format') - never plain 'wide view', which describes the scene."""
+    m = _RATIO.search(prompt or "")
+    if m:
+        return parse_aspect(m.group(0))
+    m = re.search(r"\b(portrait|landscape|vertical|horizontal|square)\s+(?:aspect\s*ratio|format|orientation|mode)\b", prompt or "", re.I)
+    return parse_aspect(m.group(1)) if m else None
+
+
+def _size(aspect, side: int):
+    """Width/height for the requested shape (a name, 'W:H' text or an (a, b) pair), multiples of 64, around `side` px on the long edge."""
+    ab = aspect if isinstance(aspect, tuple) else parse_aspect(aspect or "")
+    a, b = ab or (1.0, 1.0)
     if a >= b:
         w, h = side, side * b / a
     else:
@@ -116,6 +150,7 @@ def _size(aspect: str, side: int):
 
 
 def build_prompt(prompt: str, style: str = "") -> str:
+    prompt = _RATIO_PHRASE.sub("", prompt or "").strip() or (prompt or "")             # the shape goes in the size, not into the picture
     p = re.sub(r"^(?:generate|create|make|draw)\s+(?:an?\s+)?(?:image|picture|photo|pic)\s+(?:of\s+)?", "", prompt.strip(), flags=re.I) or prompt.strip()
     st = STYLES.get((style or "").lower().strip())
     return f"{p}, {st}" if st else p
@@ -257,7 +292,7 @@ def _run(job: Job, style: str, aspect: str):
         side = max(512, min(1536, int(Config.get("ImageSize", "1024"))))
     except ValueError:
         side = 1024
-    w, h = _size(aspect, side)
+    w, h = job.size = _size(aspect or prompt_aspect(job.prompt) or "", side)
     full = build_prompt(job.prompt, style)
     pref = Config.get("ImageProvider", "auto").lower()
     notes = []
@@ -277,7 +312,7 @@ def _run(job: Job, style: str, aspect: str):
         _emit({"type": "image_partial", "job": job.id, "path": str(path), "index": i, "of": job.n})
     if job.paths:
         job.status, job.stage = "done", "Done"
-        _emit({"type": "image_done", "job": job.id, "paths": list(job.paths), "prompt": job.prompt, "model": job.model, "provider": job.provider})
+        _emit({"type": "image_done", "job": job.id, "paths": list(job.paths), "prompt": job.prompt, "model": job.model, "provider": job.provider, "size": job.size})
         if Config.flag("ImageAutoOpen", False):
             _open_first(job.paths[0])
     else:
@@ -308,8 +343,13 @@ def start(prompt: str, n=None, style: str = "", aspect: str = "") -> Job:
     except (TypeError, ValueError):
         count = 1
     job = Job(uuid.uuid4().hex[:8], prompt.strip(), n=max(1, min(4, count)))
+    try:
+        side = max(512, min(1536, int(Config.get("ImageSize", "1024"))))
+    except ValueError:
+        side = 1024
+    job.size = _size(aspect or prompt_aspect(job.prompt) or "", side)                  # known up front: the UI draws the right shape while it waits
     _jobs[job.id] = job
-    _emit({"type": "image_start", "job": job.id, "prompt": job.prompt, "n": job.n})
+    _emit({"type": "image_start", "job": job.id, "prompt": job.prompt, "n": job.n, "size": job.size})
 
     def work():
         try:

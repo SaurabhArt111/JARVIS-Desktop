@@ -18,17 +18,18 @@ import sys
 import time
 
 from PyQt5.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRectF, Qt, QTimer, pyqtProperty, pyqtSignal
-from PyQt5.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPainterPath, QPen, QRegion
+from PyQt5.QtCore import QPointF
+from PyQt5.QtGui import QColor, QCursor, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QRegion
 from PyQt5.QtWidgets import (QApplication, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget)
 
 from Backend import Config, LLM
-from . import cards, icons, islandwidgets, theme
+from . import cards, icons, islandshapes, islandwidgets, theme
 from .glass import GlassOrb
 from .islandchat import ChatPanel
 from .theme import col
 from .widgets import IconButton
 
-WIN_W, WIN_H = 680, 560
+WIN_W, WIN_H = 700, 760
 TOP_PILL = 10                 # gap above the floating pill (the notch shape sits flush at 0)
 GLOW = 12                     # glow / hit margin around the island
 IDLE_W, IDLE_H = 76, 22       # design: a very small pill
@@ -84,12 +85,17 @@ class DynamicIsland(QWidget):
         self._beat_t = time.perf_counter()
         self._edit = None
         self._gen_hold = False                            # a picture is still being made: keep its card up
+        self._marq = 0.0
+        self._stream_hidden = set()                       # videos the user chose to hide the StreamSync bar for
+        self._stream_panel = None
         self._result_job = None
         self._base_secs = 4.0
-        self._shape, self._idle_style, self._listen_style, self._scale = "Pill", "Auto", "Bar", 1.0
+        self._shape, self._idle_style, self._listen_style, self._scale = "Pill", "Auto", "Bar", 1.0      # shape: Pill | Notch | Taskbar
 
+        self._thens = []                                  # callbacks waiting for the island to settle (see _morph_to)
         self._morph = QPropertyAnimation(self, b"pill", self)
         self._morph.setDuration(420)
+        self._morph.finished.connect(self._run_thens)
         self._fade = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade.setDuration(200)
         self._fade.finished.connect(self._after_fade)
@@ -98,6 +104,7 @@ class DynamicIsland(QWidget):
         self._hover_timer = QTimer(self); self._hover_timer.setSingleShot(True); self._hover_timer.timeout.connect(self._hover_open)
         self._chat_poll = QTimer(self); self._chat_poll.setInterval(400); self._chat_poll.timeout.connect(self._chat_tick)
         self._beat_timer = QTimer(self); self._beat_timer.setInterval(33); self._beat_timer.timeout.connect(self._beat_tick)
+        self._stream_grace = QTimer(self); self._stream_grace.setSingleShot(True); self._stream_grace.timeout.connect(self._stream_recheck)
         self._top_timer = QTimer(self); self._top_timer.setInterval(2000); self._top_timer.timeout.connect(self._keep_on_top)
         self._top_timer.start()
         self.reload_settings()
@@ -130,7 +137,7 @@ class DynamicIsland(QWidget):
     def reload_settings(self):
         self.enabled = Config.flag("IslandEnabled", True)
         self.idle_pill = Config.flag("IslandMini", True)
-        self._shape = "Notch" if Config.get("IslandShape", "Pill").lower() == "notch" else "Pill"
+        self._shape = {"notch": "Notch", "taskbar": "Taskbar"}.get(Config.get("IslandShape", "Pill").lower(), "Pill")
         self._idle_style = Config.get("IslandIdle", "Auto").capitalize()
         self._listen_style = "Orb" if Config.get("IslandListenStyle", "Bar").lower() == "orb" else "Bar"
         try:
@@ -148,6 +155,9 @@ class DynamicIsland(QWidget):
     def _top(self):
         return 0 if self._shape == "Notch" else TOP_PILL
 
+    def _bottom_anchored(self):
+        return self._shape == "Taskbar"
+
     def _screen(self):
         pref = Config.get("IslandDisplay", "cursor").lower()
         screens = sorted(QGuiApplication.screens(), key=lambda s: (s.geometry().x(), s.geometry().y()))
@@ -158,8 +168,13 @@ class DynamicIsland(QWidget):
         return QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
 
     def _place(self):
-        g = self._screen().geometry()
-        self.move(g.center().x() - WIN_W // 2, g.top())
+        scr = self._screen()
+        g = scr.geometry()
+        if self._bottom_anchored():                       # Taskbar shape: the window's bottom edge is the top of the taskbar (the usable area ends there)
+            a = scr.availableGeometry()
+            self.move(g.center().x() - WIN_W // 2, a.bottom() + 1 - WIN_H)
+        else:
+            self.move(g.center().x() - WIN_W // 2, g.top())
 
     def _pal(self):
         return theme.island_pal()
@@ -184,12 +199,11 @@ class DynamicIsland(QWidget):
 
     # ------------------------------------------------------------------ shapes
     def _idle_size(self):
-        s = self._scale
+        kind = self._shape.lower()
         if self._gen_jobs:
-            return round(138 * s), round(IDLE_H * s)
-        if self._wave_on():
-            return round(WAVE_W * s), round(WAVE_H * s)
-        return round(IDLE_W * s), round(IDLE_H * s)
+            w, h = islandshapes.idle_size(kind, True, self._scale)
+            return max(w, round(150 * self._scale)), h
+        return islandshapes.idle_size(kind, self._wave_on(), self._scale)
 
     def _playing(self):
         return bool(self._track and getattr(self._track, "playing", False))
@@ -203,35 +217,6 @@ class DynamicIsland(QWidget):
             return True
         return self._playing()
 
-    @staticmethod
-    def _cubics_rect(x0, x1, y1, S, rb):
-        """Notch body as 7 cubic segments (start point first): concave shoulders, straight sides, round bottom corners."""
-        P0 = (x0 - S, 0.0)
-        t3 = lambda a, b: (a + (b - a) / 3.0, a + 2 * (b - a) / 3.0)                           # noqa: E731
-        ys = t3(S, y1 - rb)
-        xs = t3(x0 + rb, x1 - rb)
-        yr = t3(y1 - rb, S)
-        return P0, [((x0 - S / 3.0, 0.0), (x0, S / 3.0), (x0, S)),
-                    ((x0, ys[0]), (x0, ys[1]), (x0, y1 - rb)),
-                    ((x0, y1 - rb / 3.0), (x0 + rb / 3.0, y1), (x0 + rb, y1)),
-                    ((xs[0], y1), (xs[1], y1), (x1 - rb, y1)),
-                    ((x1 - rb / 3.0, y1), (x1, y1 - rb / 3.0), (x1, y1 - rb)),
-                    ((x1, yr[0]), (x1, yr[1]), (x1, S)),
-                    ((x1, S / 3.0), (x1 + S / 3.0, 0.0), (x1 + S, 0.0))]
-
-    @staticmethod
-    def _cubics_bowl(cx, wt, wb, h):
-        """The idle notch of the design: wide at the top edge, flowing down into a small round bottom."""
-        x0, x1 = cx - wb / 2.0, cx + wb / 2.0
-        P0 = (cx - wt / 2.0, 0.0)
-        return P0, [(((cx - wt / 2.0) + wt * 0.16, 0.0), (x0 - 3, h * 0.20), (x0, h * 0.55)),
-                    ((x0, h * 0.62), (x0 + 0.4, h * 0.70), (x0 + 0.8, h * 0.78)),
-                    ((x0 + 2, h * 0.92), (x0 + wb * 0.12, h), (cx - wb * 0.18, h)),
-                    ((cx - wb * 0.06, h), (cx + wb * 0.06, h), (cx + wb * 0.18, h)),
-                    ((x1 - wb * 0.12, h), (x1 - 2, h * 0.92), (x1 - 0.8, h * 0.78)),
-                    ((x1 - 0.4, h * 0.70), (x1, h * 0.62), (x1, h * 0.55)),
-                    ((x1 + 3, h * 0.20), ((cx + wt / 2.0) - wt * 0.16, 0.0), (cx + wt / 2.0, 0.0))]
-
     def _shape_path(self, r: QRectF) -> QPainterPath:
         return island_shape_path(r, self._shape, self._idle_size()[1])
 
@@ -244,63 +229,124 @@ class DynamicIsland(QWidget):
         r = self._pill
         pal = self._pal()
         c = self._accent()
+        if self.mode == "stream":                          # StreamSync: the trapezoid bar from the design
+            self._paint_stream(p, r, c)
+            return
         light = QColor(pal["bg"]).lightness() > 128
         path = self._shape_path(r)
         rad = min(r.height() / 2, 30)
-        if self._shape != "Notch":
-            for i in range(GLOW, 0, -2):                   # soft outer glow
+        if self._shape == "Pill":                          # soft outer glow (the notch / taskbar shapes are attached to an edge: no glow)
+            for i in range(GLOW, 0, -2):
                 a = int(6 * (1 - i / GLOW) ** 1.8) + 1
                 p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), a), 2)); p.setBrush(Qt.NoBrush)
                 p.drawRoundedRect(r.adjusted(-i, -i, i, i), rad + i, rad + i)
-        if light:
-            for i in range(5, 0, -1):
-                p.setPen(Qt.NoPen); p.setBrush(QColor(20, 30, 60, 5 * (6 - i)))
-                p.drawRoundedRect(r.adjusted(-i, -i + 2, i, i + 3), rad + i, rad + i)
+            if light:
+                for i in range(5, 0, -1):
+                    p.setPen(Qt.NoPen); p.setBrush(QColor(20, 30, 60, 5 * (6 - i)))
+                    p.drawRoundedRect(r.adjusted(-i, -i + 2, i, i + 3), rad + i, rad + i)
         p.setPen(Qt.NoPen); p.setBrush(QColor(pal["bg"]))
         p.drawPath(path)
-        p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), (110 if light else 85) if self.mode != "idle" else 60), 1.0)); p.setBrush(Qt.NoBrush)
-        p.drawPath(path)
+        if self._shape == "Pill" or self.mode != "idle":
+            p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), (110 if light else 85) if self.mode != "idle" else 60), 1.0)); p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
         if self.mode == "idle":
             self._paint_idle(p, r, path, c)
 
+    # -------------------------------------------------------------------------- idle contents
     def _paint_idle(self, p, r, path, c):
-        notch = self._shape == "Notch"
+        shape = self._shape
+        k = self._scale
         if self._wave_on() and not self._gen_jobs:
-            p.save(); p.setClipPath(path)
-            n = self._beat.n
-            gap = (r.width() * (0.62 if notch else 0.88)) / n
-            x0 = r.center().x() - gap * n / 2
-            bw = max(1.2, gap * 0.44)
-            p.setPen(QPen(c, bw, Qt.SolidLine, Qt.RoundCap))
-            maxh = r.height() * (0.72 if notch else 0.95)
-            for i, v in enumerate(self._beat.v):
-                x = x0 + gap * (i + 0.5)
-                hh = max(1.0, v * maxh)
-                if notch:                                  # hangs from the top edge
-                    p.drawLine(QPoint(int(x), int(r.top() + 1)), QPoint(int(x), int(r.top() + 1 + hh)))
-                else:                                      # stands on the bottom edge
-                    p.drawLine(QPoint(int(x), int(r.bottom() - 1)), QPoint(int(x), int(r.bottom() - 1 - hh)))
-            p.restore()
+            self._paint_wave(p, r, path, c, shape)
         elif not self._gen_jobs:
+            frac = {"Pill": 0.5, "Notch": 0.40, "Taskbar": 0.56}[shape]
+            cx, cy = r.center().x(), r.top() + r.height() * frac
             p.setPen(Qt.NoPen)
-            cy = r.center().y() + (r.height() * 0.08 if notch else 0)
-            k = self._scale
             p.setBrush(QColor(c.red(), c.green(), c.blue(), 46))
-            p.drawEllipse(QRectF(r.center().x() - 5.6 * k, cy - 5.6 * k, 11.2 * k, 11.2 * k))
+            p.drawEllipse(QRectF(cx - 5.6 * k, cy - 5.6 * k, 11.2 * k, 11.2 * k))
             p.setBrush(c)
-            p.drawEllipse(QRectF(r.center().x() - 3.4 * k, cy - 3.4 * k, 6.8 * k, 6.8 * k))
+            p.drawEllipse(QRectF(cx - 3.4 * k, cy - 3.4 * k, 6.8 * k, 6.8 * k))
+
+    def _paint_wave(self, p, r, path, c, shape):
+        """Thin separated bars, tallest in the middle and tapering to the sides (the design's waveform) - not a solid block. In the Notch they
+        hang from the top edge, in the Pill and on the Taskbar they stand on the bottom edge."""
+        p.save()
+        p.setClipPath(path)
+        n = self._beat.n
+        span = r.width() * {"Pill": 0.84, "Notch": 0.58, "Taskbar": 0.40}[shape]
+        gap = span / n
+        x0 = r.center().x() - span / 2
+        bw = max(1.0, gap * 0.34)
+        maxh = r.height() * {"Pill": 0.92, "Notch": 0.78, "Taskbar": 0.86}[shape]
+        hang = shape == "Notch"
+        edge = r.top() + 1 if hang else r.bottom() - 1
+        sign = 1 if hang else -1
+        mid = (n - 1) / 2.0
+        for i, v in enumerate(self._beat.v):
+            x = x0 + gap * (i + 0.5)
+            hh = max(1.4, v * maxh)
+            fade = 1.0 - 0.45 * abs(i - mid) / mid                              # the outer bars are dimmer: a soft envelope
+            col = QColor(c.red(), c.green(), c.blue(), int(255 * (0.55 + 0.45 * fade)))
+            p.setPen(QPen(col, bw, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(x, edge), QPointF(x, edge + sign * hh))
+        p.restore()
+
+    # -------------------------------------------------------------------------- StreamSync bar
+    def _paint_stream(self, p, r, c):
+        fill, rim = islandshapes.stream_paths(r)
+        g = QLinearGradient(r.left(), 0, r.right(), 0)
+        hot = 1.28 if self._hover else 1.0
+        edge, mid = QColor("#1F1B20"), QColor("#525252")
+        g.setColorAt(0.0, edge); g.setColorAt(0.5, QColor(min(255, int(mid.red() * hot)), min(255, int(mid.green() * hot)), min(255, int(mid.blue() * hot)))); g.setColorAt(1.0, edge)
+        p.setPen(Qt.NoPen)
+        p.fillPath(fill, g)
+        p.fillPath(rim, QColor("#EBECEC"))
+        v = getattr(self._track, "video", None)
+        if v is None:
+            return
+        p.save()
+        p.setClipPath(fill)
+        h = r.height()
+        # equalizer (reacts to the sound) at the left, title (scrolls when long) in the middle
+        n, bw, gap = 4, 2.4, 3.2
+        x = r.left() + 0.075 * r.width() + 4
+        base = r.bottom() - h * 0.22
+        for i in range(n):
+            amp = max(0.18, self._beat.v[(i * 5 + 3) % self._beat.n] * 2.2) if self._playing() else 0.18
+            p.setPen(QPen(c, bw, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(x + i * (bw + gap), base), QPointF(x + i * (bw + gap), base - min(h * 0.58, h * 0.58 * amp)))
+        tx0 = x + n * (bw + gap) + 8
+        tx1 = r.right() - 0.075 * r.width() - 10
+        f = theme.font(8.5)
+        p.setFont(f)
+        text = v.title or v.app
+        tw = p.fontMetrics().horizontalAdvance(text)
+        p.setPen(QColor(236, 236, 240, 225))
+        box = QRectF(tx0, r.top(), max(10.0, tx1 - tx0), h)
+        if tw <= box.width():
+            p.drawText(box, Qt.AlignVCenter | Qt.AlignLeft, text)
+        else:                                              # a title longer than the bar slides past
+            p.setClipRect(box)
+            off = (self._marq % (tw + 40))
+            p.drawText(QRectF(box.left() - off, box.top(), tw + 4, h), Qt.AlignVCenter | Qt.AlignLeft, text)
+            p.drawText(QRectF(box.left() - off + tw + 40, box.top(), tw + 4, h), Qt.AlignVCenter | Qt.AlignLeft, text)
+        p.restore()
 
     def _beat_tick(self):
         if not self._beat_wanted():
             self._sync_beat()
             return
         now = time.perf_counter()
-        self._beat.step(min(0.08, now - self._beat_t), self._playing())
+        dt_ = min(0.08, now - self._beat_t)
+        self._beat.step(dt_, self._playing())
+        self._marq += dt_ * 28.0                           # StreamSync title marquee speed (px / s)
         self._beat_t = now
         self.update()
 
     def _beat_wanted(self):
         """The idle wave animates while music plays (and until the bars have settled afterwards)."""
+        if self.mode == "stream":
+            return self.isVisible()
         return (self.mode == "idle" and self._wave_on() and self.isVisible() and not self._gen_jobs
                 and (self._playing() or max(self._beat.v) > 0.02))
 
@@ -323,9 +369,17 @@ class DynamicIsland(QWidget):
 
     # ------------------------------------------------------------------ show / hide machinery
     def _target_rect(self, w, h):
+        """Where an island of w x h sits: hanging from the top (Pill / Notch) or standing on the taskbar (Taskbar: it grows upward)."""
+        if self._bottom_anchored():
+            return QRectF((WIN_W - w) / 2, WIN_H - h, w, h)
         return QRectF((WIN_W - w) / 2, self._top(), w, h)
 
+    def _content_y(self, w, h):
+        return int(self._target_rect(w, h).top()) + 4
+
     def _morph_to(self, w, h, then=None, duration=420, overshoot=True):
+        """Animate the island to w x h. `then` runs when the island has settled - even if this animation is replaced by another one first
+        (a panel that asks for a new height while it is still opening must never lose its 'reveal' step: that left an empty black island)."""
         self._morph.stop()
         self._morph.setDuration(duration)
         curve = QEasingCurve(QEasingCurve.OutBack if overshoot else QEasingCurve.OutCubic)
@@ -334,19 +388,17 @@ class DynamicIsland(QWidget):
         self._morph.setEasingCurve(curve)
         self._morph.setStartValue(self._pill)
         self._morph.setEndValue(self._target_rect(w, h))
-        try:
-            self._morph.finished.disconnect()
-        except TypeError:
-            pass
         if then:
-            def once():
-                try:
-                    self._morph.finished.disconnect(once)
-                except TypeError:
-                    pass
-                then()
-            self._morph.finished.connect(once)
+            self._thens.append(then)
         self._morph.start()
+
+    def _run_thens(self):
+        cbs, self._thens = self._thens, []
+        for cb in cbs:
+            try:
+                cb()
+            except RuntimeError:                                  # the widget it was for is already gone
+                pass
 
     def _ensure_visible(self):
         if not self.isVisible():
@@ -400,6 +452,7 @@ class DynamicIsland(QWidget):
             return
         self.mode, self.accent_key = mode, accent
         self._stop_timers()
+        self._thens.clear()
         self._ensure_visible()
         self._clear_content()
         content = QWidget(self)
@@ -410,7 +463,7 @@ class DynamicIsland(QWidget):
         lay.activate()
         h = h_fn(content, lay)
         content.setFixedHeight(h - 8)
-        content.move(int((WIN_W - w) / 2 + 18), self._top() + 4)
+        content.move(int((WIN_W - w) / 2 + 18), self._content_y(w, h))
         content.hide()
         self._content = content
         self._sync_beat()
@@ -423,12 +476,13 @@ class DynamicIsland(QWidget):
             return
         self.mode, self.accent_key = mode, accent
         self._stop_timers()
+        self._thens.clear()
         self._ensure_visible()
         self._clear_content()
         widget.setParent(self)
         widget.setFixedWidth(w - 36)
         widget.setFixedHeight(h - 8)
-        widget.move(int((WIN_W - w) / 2 + 18), self._top() + 4)
+        widget.move(int((WIN_W - w) / 2 + 18), self._content_y(w, h))
         widget.hide()
         self._content = widget
         self._sync_beat()
@@ -440,11 +494,105 @@ class DynamicIsland(QWidget):
                 then()
         self._morph_to(w, h, done, duration)
 
+    # ------------------------------------------------------------------ StreamSync mode
+    def _display_index(self):
+        """Which display (1-based, left to right: the numbering window control uses) the island is on."""
+        screens = sorted(QGuiApplication.screens(), key=lambda s: (s.geometry().x(), s.geometry().y()))
+        scr = QGuiApplication.screenAt(self.geometry().center()) if self.isVisible() else self._screen()
+        scr = scr or self._screen()
+        return (screens.index(scr) + 1) if scr in screens else 1
+
+    def _stream_wanted(self):
+        """A video is playing on THE SAME display as the island (Pill / Notch). On another display the island stays in its normal idle state."""
+        v = getattr(self._track, "video", None)
+        if not (Config.flag("IslandStreamSync", True) and self.enabled and v and self._playing()) or self._shape == "Taskbar":
+            return False
+        return v.display == self._display_index() and v.hwnd not in self._stream_hidden
+
+    def _rest(self):
+        """Where the island goes when nothing else is going on: the StreamSync bar, the idle pill, or away."""
+        if self._stream_wanted():
+            self.show_stream()
+        elif self.idle_pill and self.enabled:
+            self.show_idle()
+        else:
+            self.mode = "hidden"
+            self._clear_content()
+            iw, ih = self._idle_size()
+            self._morph_to(iw, ih, duration=260)
+            self._fade.stop(); self._fade.setStartValue(self.windowOpacity()); self._fade.setEndValue(0.0)
+            QTimer.singleShot(120, self._fade.start)
+            self._sync_beat()
+
+    def show_stream(self):
+        if not self.enabled:
+            return
+        self.mode, self.accent_key = "stream", "accent"
+        self._stop_timers()
+        self._thens.clear()
+        self._clear_content()
+        self._ensure_visible()
+        w, h = islandshapes.stream_size(self._scale)
+        self._morph_to(w, h, duration=340, overshoot=False)
+        QTimer.singleShot(0, self._sync_beat)
+
+    def show_stream_options(self):
+        """Click on the StreamSync bar: the video's controls and a few quick actions."""
+        v = getattr(self._track, "video", None)
+        tr = self._track
+        if v is None or tr is None:
+            return
+        panel = islandwidgets.build({"type": "stream", "title": v.title, "app": v.app, "status": tr.status, "position": tr.live_position(),
+                                     "duration": tr.duration}, self._pal(), bare=True)
+        wrap = QWidget()
+        wrap.setAttribute(Qt.WA_TranslucentBackground)
+        lay = QVBoxLayout(wrap); lay.setContentsMargins(0, 4, 0, 4)
+        lay.addWidget(panel, 0, Qt.AlignHCenter)
+        x = IconButton("x", "Close\nBack to the StreamSync bar.", 13, color=self._pal()["muted"], box=24, parent=wrap)
+        x.clicked.connect(self.collapse)
+        w, h = panel.width() + 56, panel.height() + 32
+        x.move(w - 36 - 28, 2)
+        panel.chatRequested.connect(lambda: self.show_chat())
+        panel.hideRequested.connect(self._hide_stream_for_video)
+        panel.settingsRequested.connect(lambda: (self.openMainRequested.emit(), self.collapse()))
+        panel.controlled.connect(lambda _a: self._dismiss.start(12000))
+        self._stream_panel = panel
+        self._present_widget("streamopts", "accent", wrap, w, h, duration=380)
+        self._dismiss.start(12000)
+
+    def _hide_stream_for_video(self):
+        v = getattr(self._track, "video", None)
+        if v is not None:
+            self._stream_hidden.add(v.hwnd)
+        self.collapse()
+
+    def _stream_sync(self):
+        """Called when the track / video changes: enter or leave StreamSync (leaving waits 3 s so a pause or a seek does not make it flicker)."""
+        if not self._playing() or getattr(self._track, "video", None) is None:
+            if self._stream_hidden and not self._playing():
+                self._stream_hidden.clear()
+        want = self._stream_wanted()
+        if want:
+            self._stream_grace.stop()
+            if self.mode in ("idle", "hidden"):
+                self.show_stream()
+        elif self.mode in ("stream", "streamopts"):
+            self._stream_grace.start(3000)
+
+    def _stream_recheck(self):
+        if not self._stream_wanted() and self.mode in ("stream", "streamopts"):
+            self.mode = "x"
+            self._rest()
+
     def show_idle(self):
         if not self.enabled:
             return
+        if self._stream_wanted():
+            self.show_stream()
+            return
         self.mode, self.accent_key = "idle", "accent"
         self._stop_timers()
+        self._thens.clear()
         self._clear_content()
         self._ensure_visible()
         iw, ih = self._idle_size()
@@ -455,18 +603,9 @@ class DynamicIsland(QWidget):
     def collapse(self):
         self._stop_timers()
         self._chat_poll.stop()
-        if self.mode in ("hidden", "idle"):
+        if self.mode in ("hidden", "idle", "stream"):
             return
-        if self.idle_pill and self.enabled:
-            self.show_idle()
-            return
-        self.mode = "hidden"
-        self._clear_content()
-        iw, ih = self._idle_size()
-        self._morph_to(iw, ih, duration=260)
-        self._fade.stop(); self._fade.setStartValue(self.windowOpacity()); self._fade.setEndValue(0.0)
-        QTimer.singleShot(120, self._fade.start)
-        self._sync_beat()
+        self._rest()
 
     def _after_fade(self):
         if self.windowOpacity() <= 0.01 and self.mode == "hidden":
@@ -539,9 +678,11 @@ class DynamicIsland(QWidget):
             lab.setStyleSheet(f"color:{pal['text']}; background: rgba(0,0,0,150); border-radius: 11px; padding: 3px 12px;")
             v.addWidget(lab, 0, Qt.AlignHCenter)
             self._think_label = lab
-        content.move(int((WIN_W - w) / 2), self._top() + 2)
+        r = self._target_rect(w, h)
+        r.translate(0, -2 if self._bottom_anchored() else 2)
+        content.move(int(r.left()), int(r.top()))
         self._content = content
-        self._pill = QRectF((WIN_W - w) / 2, self._top() + 2, w, h)
+        self._pill = QRectF(r)
         self._set_pill(self._pill)
         content.show()
         self.update()
@@ -729,7 +870,7 @@ class DynamicIsland(QWidget):
         if ctype in WIDGET_CARDS:
             w = 560
         if ctype in ("generating", "images"):
-            w = 420
+            w = 520
         long_text = len(result.text)
         w = 520 if long_text > 160 and not compact and ctype not in WIDGET_CARDS else w
         self._present("result", key, build, w, height)
@@ -852,6 +993,12 @@ class DynamicIsland(QWidget):
             iw, ih = self._idle_size()
             self._morph_to(iw, ih, duration=260, overshoot=False)
             self._sync_beat()
+        if self.mode == "streamopts" and self._stream_panel is not None:
+            try:
+                self._stream_panel.set_track(tr)
+            except RuntimeError:
+                self._stream_panel = None
+        self._stream_sync()
 
     def _on_state(self, state):
         self._speaking = state == "speaking"
@@ -951,6 +1098,8 @@ class DynamicIsland(QWidget):
     def _single_click(self):
         if self.mode == "idle":
             self.show_chat()
+        elif self.mode == "stream":
+            self.show_stream_options()
 
     def _hover_open(self):
         if self.mode == "idle" and self._hover and self._track and self._track.playing and Config.flag("IslandMusicHover", True):
@@ -959,6 +1108,10 @@ class DynamicIsland(QWidget):
 
     def enterEvent(self, e):
         self._hover = True
+        if self.mode == "stream":
+            self.update()
+        if self.mode == "streamopts":
+            self._dismiss.stop()
         if self.mode in ("result", "notify", "widget"):
             self._dismiss.stop()
         if self.mode == "idle" and self._track and self._track.playing and Config.flag("IslandMusicHover", True):
@@ -968,6 +1121,10 @@ class DynamicIsland(QWidget):
     def leaveEvent(self, e):
         self._hover = False
         self._hover_timer.stop()
+        if self.mode == "stream":
+            self.update()
+        elif self.mode == "streamopts":
+            self._dismiss.start(4000)
         if self.mode == "result":
             self._dismiss.start(2500)
         elif self.mode == "widget":
@@ -976,7 +1133,7 @@ class DynamicIsland(QWidget):
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
-            if self.mode == "idle":
+            if self.mode in ("idle", "stream"):
                 self._click_timer.start(QApplication.doubleClickInterval() + 30)   # wait: could be a double-click
             elif self.mode in ("listening",):
                 self.engine.cancel()
@@ -1020,9 +1177,9 @@ class DynamicIsland(QWidget):
             self._click_timer.stop()
             if self.mode in ("result", "notify", "widget"):
                 self.openChatRequested.emit()
-            elif self.mode != "chat":
+            elif self.mode not in ("chat", "stream"):
                 self.openMainRequested.emit()
-            if self.mode != "idle":
+            if self.mode not in ("idle", "stream"):
                 self.collapse()
         e.accept()
 
@@ -1035,22 +1192,10 @@ class DynamicIsland(QWidget):
 
 
 def island_shape_path(r: QRectF, shape: str, idle_h: float) -> QPainterPath:
-    """The island's outline. Pill: a rounded rectangle. Notch: attached to the top edge - the idle 'bowl' of the design blends smoothly into a
-    full panel with concave shoulders as it grows (also used by the Customize preview)."""
+    """The island's outline (also used by the Customize preview). Pill: a rounded rectangle. Notch / Taskbar: the supplied SVG designs, morphing
+    smoothly into a full panel as the island grows (see islandshapes.py)."""
+    if shape in ("Notch", "Taskbar"):
+        return islandshapes.outline(r, shape.lower(), idle_h)
     path = QPainterPath()
-    if shape != "Notch":
-        rad = min(r.height() / 2, 30)
-        path.addRoundedRect(r, rad, rad)
-        return path
-    t = max(0.0, min(1.0, (r.height() - idle_h - 4) / 46.0))        # 0 = idle bowl, 1 = full panel
-    S = min(18.0, max(6.0, r.height() / 3.0))
-    rb = min(26.0, r.height() / 2.0)
-    P0r, segr = DynamicIsland._cubics_rect(r.left(), r.right(), r.bottom(), S, rb)
-    P0b, segb = DynamicIsland._cubics_bowl(r.center().x(), r.width(), max(18.0, r.width() * 0.36), r.height())
-    P0 = (_lerp(P0b[0], P0r[0], t), _lerp(P0b[1], P0r[1], t))
-    path.moveTo(*P0)
-    for cb, cr in zip(segb, segr):
-        pts = [(_lerp(b[0], rr[0], t), _lerp(b[1], rr[1], t)) for b, rr in zip(cb, cr)]
-        path.cubicTo(pts[0][0], pts[0][1], pts[1][0], pts[1][1], pts[2][0], pts[2][1])
-    path.closeSubpath()
+    path.addRoundedRect(r, min(r.height() / 2, 30), min(r.height() / 2, 30))
     return path

@@ -31,12 +31,24 @@ if sys.platform == "win32":
     except Exception:
         pass
 
+from Backend import Config
+from Backend.Config import LOG_DIR, log
+
+if sys.platform == "win32":
+    # Load ONNX Runtime before Qt initializes native libraries; importing it later can
+    # crash the process when the wake-word worker loads OpenWakeWord.
+    try:
+        import onnxruntime
+        log.debug("Preloaded ONNX Runtime %s before Qt", onnxruntime.__version__)
+    except ImportError as e:
+        log.info("ONNX Runtime unavailable; wake-word detection will use its fallback (%s)", e)
+    except Exception:
+        log.exception("Could not preload ONNX Runtime; wake-word detection will use its fallback")
+
 from PyQt5.QtCore import QObject, Qt, QTimer
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QAction, QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
-from Backend import Config
-from Backend.Config import LOG_DIR, log
 
 def _start_crash_log():
     """Native crashes (access violations ...) leave a trace in Data/Logs/crash.log.

@@ -228,13 +228,13 @@ class Provider:
     def chat(self, messages, temperature, max_tokens, timeout, role):
         raise NotImplementedError
 
-    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role):
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role, force=False):
         raise LLMError(f"{NAMES.get(self.name, self.name)} can't call tools.", "model", self.name)
 
 
-def _openai_tools_request(provider, base, headers, model, messages, tools, temperature, max_tokens, timeout, extra=None):
-    """Shared by Groq and OpenAI-compatible services. Returns an AIMessage (text and/or tool calls)."""
-    body = {"model": model, "messages": messages, "tools": tools, "tool_choice": "auto", "temperature": temperature, "max_tokens": max_tokens}
+def _openai_tools_request(provider, base, headers, model, messages, tools, temperature, max_tokens, timeout, extra=None, force=False):
+    """Shared by Groq and OpenAI-compatible services. Returns an AIMessage (text and/or tool calls). force=True: the model MUST call a tool."""
+    body = {"model": model, "messages": messages, "tools": tools, "tool_choice": "required" if force else "auto", "temperature": temperature, "max_tokens": max_tokens}
     body.update(extra or {})
     try:
         r = requests.post(base + "/chat/completions", headers=headers, json=body, timeout=timeout)
@@ -331,7 +331,7 @@ class Groq(Provider):
                            "models, or create a new key in a project that has them.", "access", "groq", 404)
         raise last
 
-    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role):
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role, force=False):
         cands = self.candidates(role)
         if not cands:
             raise LLMError("Groq returned no usable models for this key. Enable models at console.groq.com > Settings > Limits.", "access", "groq", 404)
@@ -340,7 +340,7 @@ class Groq(Provider):
         for model in cands:
             extra = {"reasoning_effort": "low"} if "gpt-oss" in model else {}
             try:
-                msg = _openai_tools_request("groq", self.base, hdr, model, messages, tools, temperature, max(max_tokens, 700) if extra else max_tokens, timeout, extra)
+                msg = _openai_tools_request("groq", self.base, hdr, model, messages, tools, temperature, max(max_tokens, 700) if extra else max_tokens, timeout, extra, force)
                 _tls.model = model
                 return msg
             except LLMError as e:
@@ -408,13 +408,15 @@ class Cohere(Provider):
                 raise
         raise last or LLMError("Cohere did not answer.", "error", "cohere")
 
-    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role):
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role, force=False):
         last = None
         for model in self.candidates(role):
             try:
+                body = {"model": model, "messages": _to_cohere(messages), "tools": tools, "temperature": temperature, "max_tokens": max_tokens}
+                if force:
+                    body["tool_choice"] = "REQUIRED"
                 r = requests.post(self.base + "/v2/chat", headers={"Authorization": f"Bearer {self.key()}", "Content-Type": "application/json"},
-                                  json={"model": model, "messages": _to_cohere(messages), "tools": tools, "temperature": temperature,
-                                        "max_tokens": max_tokens}, timeout=timeout)
+                                  json=body, timeout=timeout)
             except requests.RequestException as e:
                 raise _net_error("cohere", e)
             if r.status_code == 200:
@@ -492,7 +494,7 @@ class Ollama(Provider):
         _tls.model = model
         return _strip_think(r.json()["message"]["content"])
 
-    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role):
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role, force=False):
         if not self.running(True):
             raise LLMError("Ollama isn't running. Start it from Settings > Local AI (or run 'ollama serve').", "network", "ollama")
         installed = self.discover(True)
@@ -545,10 +547,10 @@ class OpenAI(Provider):
         _tls.model = model
         return _strip_think(r.json()["choices"][0]["message"]["content"])
 
-    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role):
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role, force=False):
         base = Config.get("OpenAIBaseURL", "https://api.openai.com/v1").rstrip("/")
         model = self.configured_model()
-        msg = _openai_tools_request("openai", base, {"Authorization": f"Bearer {self.key()}"}, model, messages, tools, temperature, max_tokens, timeout)
+        msg = _openai_tools_request("openai", base, {"Authorization": f"Bearer {self.key()}"}, model, messages, tools, temperature, max_tokens, timeout, None, force)
         _tls.model = model
         return msg
 
@@ -589,9 +591,10 @@ def chat(messages, temperature=0.7, max_tokens=1024, timeout=25, role="chat") ->
     return _dispatch(role, lambda p: p.chat(messages, temperature, max_tokens, timeout, role))
 
 
-def chat_tools(messages, tools, temperature=0.3, max_tokens=900, timeout=30, role="agent") -> AIMessage:
-    """One step of the agent loop: the AI answers with text, tool calls, or both. Provider fallback / cooldowns work exactly like chat()."""
-    return _dispatch(role, lambda p: p.chat_tools(messages, tools, temperature, max_tokens, timeout, role))
+def chat_tools(messages, tools, temperature=0.3, max_tokens=900, timeout=30, role="agent", force=False) -> AIMessage:
+    """One step of the agent loop: the AI answers with text, tool calls, or both. Provider fallback / cooldowns work exactly like chat().
+    force=True asks the provider to REQUIRE a tool call (used when a request obviously needs one and the AI only talked)."""
+    return _dispatch(role, lambda p: p.chat_tools(messages, tools, temperature, max_tokens, timeout, role, force))
 
 
 def _dispatch(role, call):

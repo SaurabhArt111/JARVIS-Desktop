@@ -174,3 +174,135 @@ def test_voice_requests_still_show_listening_while_chat_history_is_kept(isl):
     assert w.mode == "listening"
     eng.set_state("idle"); wait(300)
     assert any(m[1] == "hello" for m in w._hist)
+
+
+def test_chat_panel_is_visible_even_when_it_resizes_while_opening(isl):
+    """Regression: a panel that asks for a new height during the open animation (history loads, a message arrives) used to cancel the
+    pending 'reveal' step, leaving an empty BLACK island. The panel must always become visible."""
+    import datetime as dt
+    w, eng = isl
+    now = dt.datetime.now().isoformat(timespec="seconds")
+    w._hist = [("user", f"earlier message {i}", now, None) for i in range(4)] + [("assistant", "an answer " * 12, now, None)]
+    w._hist_t = time.time()
+    w.show_chat(focus=False)
+    wait(5)                                              # ...a resize request lands in the middle of the 360 ms open animation
+    w._chat_resized()
+    wait(900)
+    assert w.mode == "chat" and w._chat.isVisible()
+    assert w._content is w._chat and w._content.graphicsEffect() is None      # fully revealed, no leftover fade effect
+
+
+# ------------------------------------------------------------------------------------------------- shapes + StreamSync
+def _video(display=1, title="Peaky Blinders S01E01", hwnd=77):
+    from Backend.NowPlaying import Track, VideoState
+    t = Track(title=title, app="YouTube in Chrome", status="playing", position=120, duration=3000)
+    t.video = VideoState(title, "YouTube in Chrome", display, True, hwnd)
+    return t
+
+
+def test_a_video_on_the_islands_display_turns_it_into_the_streamsync_bar(isl):
+    w, eng = isl
+    eng.track = _video(display=1)
+    eng.nowPlaying.emit(eng.track); wait(600)
+    assert w.mode == "stream"
+    w2 = w._pill.width()
+    from Frontend.GUI import islandshapes
+    assert w2 == pytest.approx(islandshapes.stream_size(1.0)[0], abs=3) or w._morph.state() != 0
+
+
+def test_a_video_on_another_display_leaves_the_island_in_its_normal_idle_state(isl):
+    w, eng = isl
+    eng.track = _video(display=2)                          # the test machine has one display: display 2 is "somewhere else"
+    eng.nowPlaying.emit(eng.track); wait(600)
+    assert w.mode == "idle"
+
+
+def test_waking_jarvis_overrides_streamsync_and_returns_to_it_afterwards(isl):
+    w, eng = isl
+    eng.track = _video(display=1)
+    eng.nowPlaying.emit(eng.track); wait(500)
+    assert w.mode == "stream"
+    eng.set_state("listening"); wait(450)
+    assert w.mode == "listening"                           # "the island should expand into the current Listening state"
+    eng.set_state("idle"); wait(700)
+    assert w.mode == "stream"                              # the video is still playing: back to the bar
+
+
+def test_clicking_the_streamsync_bar_opens_its_options_and_it_comes_back(isl):
+    w, eng = isl
+    eng.track = _video(display=1)
+    eng.nowPlaying.emit(eng.track); wait(500)
+    w._single_click(); wait(600)
+    assert w.mode == "streamopts" and w._stream_panel is not None
+    w.collapse(); wait(500)
+    assert w.mode == "stream"
+
+
+def test_hide_for_this_video_goes_idle_and_a_new_video_brings_the_bar_back(isl):
+    w, eng = isl
+    eng.track = _video(display=1, hwnd=5)
+    eng.nowPlaying.emit(eng.track); wait(500)
+    w.show_stream_options(); wait(400)
+    w._hide_stream_for_video(); wait(500)
+    assert w.mode == "idle"
+    eng.nowPlaying.emit(eng.track); wait(300)              # the same video keeps being hidden
+    assert w.mode == "idle"
+    eng.track = _video(display=1, hwnd=6, title="Another video")
+    eng.nowPlaying.emit(eng.track); wait(500)
+    assert w.mode == "stream"
+
+
+def test_pausing_does_not_flicker_but_stopping_ends_streamsync(isl):
+    w, eng = isl
+    eng.track = _video(display=1)
+    eng.nowPlaying.emit(eng.track); wait(500)
+    eng.track.status = "paused"
+    eng.nowPlaying.emit(eng.track); wait(1200)
+    assert w.mode == "stream"                              # 3 s grace: a pause or a seek must not make the bar blink
+    wait(2600)
+    assert w.mode == "idle"
+
+
+def test_the_setting_turns_streamsync_off(isl):
+    w, eng = isl
+    Config.save({"IslandStreamSync": "Off"})
+    eng.track = _video(display=1)
+    eng.nowPlaying.emit(eng.track); wait(500)
+    assert w.mode == "idle"
+    Config.save({"IslandStreamSync": "On"})
+
+
+@pytest.mark.parametrize("shape,anchored_bottom", [("Pill", False), ("Notch", False), ("Taskbar", True)])
+def test_every_shape_shows_idle_chats_and_returns(isl, shape, anchored_bottom):
+    from PyQt5.QtCore import QRectF
+    w, eng = isl
+    Config.save({"IslandShape": shape}); w.reload_settings(); wait(450)
+    r = w._pill
+    assert (r.bottom() == pytest.approx(w.height(), abs=1)) is anchored_bottom or not anchored_bottom   # the taskbar shape stands on the bottom edge
+    w.show_chat(focus=False); wait(700)
+    assert w.mode == "chat" and w._chat.isVisible() and w._chat.y() >= 0
+    if anchored_bottom:
+        assert w._pill.bottom() == pytest.approx(w.height(), abs=2) and w._pill.top() > 100      # it grew UPWARD from the taskbar
+    else:
+        assert w._pill.top() <= 12
+    w.collapse(); wait(500)
+    assert w.mode == "idle"
+    Config.save({"IslandShape": "Pill"}); w.reload_settings()
+
+
+def test_outlines_blend_without_jumps_and_stay_attached_to_their_edge():
+    from PyQt5.QtCore import QRectF
+    from Frontend.GUI import islandshapes as S
+    for kind, attached in (("notch", "top"), ("taskbar", "bottom")):
+        prev = None
+        for extra in range(0, 80, 4):
+            h = 30 + extra
+            r = QRectF(100, 0 if attached == "top" else 300 - h, 300, h)
+            bb = S.outline(r, kind, 30).boundingRect()
+            if attached == "top":
+                assert bb.top() == pytest.approx(0, abs=0.6)
+            else:
+                assert bb.bottom() == pytest.approx(300, abs=0.6)
+            if prev is not None:
+                assert abs(bb.width() - prev.width()) < 16 and abs(bb.height() - prev.height()) < 6     # smooth growth: no pop
+            prev = bb

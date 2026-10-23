@@ -109,9 +109,10 @@ class _ColorButton(QPushButton):
         self._paint()
 
     def _pick(self):
-        c = QColorDialog.getColor(QColor(self.value), self, "Choose a colour", QColorDialog.DontUseNativeDialog)
-        if c.isValid():
-            self.value = c.name()
+        from . import dialogs
+        c = dialogs.pick_color(self, self.value)
+        if c:
+            self.value = c
             self._paint()
             self.changed.emit(self.value)
 
@@ -267,56 +268,74 @@ class _Stage(QWidget):
         self.update()
 
     def paintEvent(self, _):
-        from .island import IDLE_H, IDLE_W, WAVE_H, WAVE_W, island_shape_path
+        from PyQt5.QtGui import QLinearGradient
+        from . import islandshapes as IS
+        from .island import island_shape_path
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         pal = theme.island_pal()
         acc = Config.get("IslandAccent", "").strip()
         accent = QColor(acc) if acc and QColor(acc).isValid() else QColor(pal["accent"])
         # the "desktop"
-        from PyQt5.QtGui import QLinearGradient
         g = QLinearGradient(0, 0, self.width(), self.height())
         g.setColorAt(0, QColor("#7FB2E5") if not theme.dark else QColor("#243a5e")); g.setColorAt(1, QColor("#C7DDF4") if not theme.dark else QColor("#101a2c"))
         p.setPen(Qt.NoPen); p.setBrush(g); p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 14, 14)
-        shape = "Notch" if Config.get("IslandShape", "Pill").lower() == "notch" else "Pill"
+        shape = {"notch": "Notch", "taskbar": "Taskbar"}.get(Config.get("IslandShape", "Pill").lower(), "Pill")
         try:
             s = max(0.7, min(1.4, int(Config.get("IslandSize", "100")) / 100.0))
         except ValueError:
             s = 1.0
-        top = 0 if shape == "Notch" else 14
-        cx = self.width() / 2
-        p.setBrush(QColor(pal["bg"]))
-        if self.kind in ("Idle", "Music"):
-            wave = self.kind == "Music" or Config.get("IslandIdle", "Auto") == "Wave"
-            if Config.get("IslandIdle", "Auto") == "Dot" and self.kind == "Idle":
-                wave = False
-            w, h = (WAVE_W, WAVE_H) if wave else (IDLE_W, IDLE_H)
-            w, h = w * s * 1.5, h * s * 1.5                                 # drawn 1.5x so it is easy to see
-            r = QRectF(cx - w / 2, top, w, h)
-            path = island_shape_path(r, shape, IDLE_H * s * 1.5)
-            p.drawPath(path)
-            if wave:
-                p.save(); p.setClipPath(path)
-                n = self.beat.n
-                gap = (r.width() * (0.62 if shape == "Notch" else 0.88)) / n
-                x0 = cx - gap * n / 2
-                p.setPen(QPen(accent, max(1.5, gap * 0.44), Qt.SolidLine, Qt.RoundCap))
-                for i, v in enumerate(self.beat.v):
-                    hh = max(1.5, v * h * (0.72 if shape == "Notch" else 0.95))
-                    x = x0 + gap * (i + 0.5)
-                    if shape == "Notch":
-                        p.drawLine(QPointF(x, r.top() + 1), QPointF(x, r.top() + 1 + hh))
-                    else:
-                        p.drawLine(QPointF(x, r.bottom() - 1), QPointF(x, r.bottom() - 1 - hh))
-                p.restore()
-            else:
-                p.setPen(Qt.NoPen)
-                cy = r.center().y() + (r.height() * 0.08 if shape == "Notch" else 0)
-                p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 50)); p.drawEllipse(QPointF(cx, cy), 9 * s * 1.5, 9 * s * 1.5)
-                p.setBrush(accent); p.drawEllipse(QPointF(cx, cy), 5.2 * s * 1.5, 5.2 * s * 1.5)
-        elif self.kind == "Listening" and Config.get("IslandListenStyle", "Bar") == "Bar":
-            r = QRectF(cx - 190, top, 380, 62)
-            p.drawPath(island_shape_path(r, shape, 22))
+        k = 1.5                                                           # drawn 1.5x so it is easy to see
+        cx, W, H = self.width() / 2, self.width(), self.height()
+        if shape == "Taskbar":                                            # a slice of taskbar the island stands on
+            p.setBrush(QColor(38, 44, 58, 235)); p.drawRoundedRect(QRectF(8, H - 34, W - 16, 28), 8, 8)
+        stream = self.kind == "Video" and shape != "Taskbar"
+        wave = (self.kind == "Music") or (self.kind == "Idle" and Config.get("IslandIdle", "Auto") == "Wave")
+        if self.kind == "Listening" and Config.get("IslandListenStyle", "Bar") != "Bar":
+            return
+        if self.kind == "Listening":
+            r = QRectF(cx - 190, 0 if shape == "Notch" else 14, 380, 62)
+            p.setBrush(QColor(pal["bg"])); p.drawPath(island_shape_path(r, shape if shape != "Taskbar" else "Pill", 22))
+            return
+        if stream:
+            w, h = IS.stream_size(s * k)
+            fill, rim = IS.stream_paths(QRectF(cx - w / 2, 0, w, h))
+            gg = QLinearGradient(cx - w / 2, 0, cx + w / 2, 0)
+            gg.setColorAt(0, QColor("#1F1B20")); gg.setColorAt(0.5, QColor("#525252")); gg.setColorAt(1, QColor("#1F1B20"))
+            p.setBrush(gg); p.drawPath(fill); p.setBrush(QColor("#EBECEC")); p.drawPath(rim)
+            p.setPen(QPen(accent, 2.4, Qt.SolidLine, Qt.RoundCap))
+            for i in range(4):
+                p.drawLine(QPointF(cx - w * 0.40 + i * 5.5, h * 0.76), QPointF(cx - w * 0.40 + i * 5.5, h * 0.76 - h * (0.25 + 0.12 * ((i * 2) % 4))))
+            p.setPen(QColor(236, 236, 240, 225)); p.setFont(theme.font(8.5))
+            p.drawText(QRectF(cx - w * 0.30, 0, w * 0.62, h), Qt.AlignVCenter | Qt.AlignLeft, "Peaky Blinders · YouTube")
+            return
+        w, h = IS.idle_size(shape.lower(), wave, s * k)
+        if shape == "Taskbar":
+            r = QRectF(cx - w / 2, H - 34 - h + 2, w, h)
+        else:
+            r = QRectF(cx - w / 2, 0 if shape == "Notch" else 14, w, h)
+        path = island_shape_path(r, shape, h)
+        p.setPen(Qt.NoPen); p.setBrush(QColor(pal["bg"])); p.drawPath(path)
+        if wave:
+            p.save(); p.setClipPath(path)
+            n = self.beat.n
+            span = r.width() * {"Pill": 0.84, "Notch": 0.58, "Taskbar": 0.40}[shape]
+            gap = span / n
+            x0 = cx - span / 2
+            hang = shape == "Notch"
+            edge = r.top() + 1 if hang else r.bottom() - 1
+            for i, v in enumerate(self.beat.v):
+                hh = max(1.5, v * r.height() * {"Pill": 0.92, "Notch": 0.78, "Taskbar": 0.86}[shape])
+                x = x0 + gap * (i + 0.5)
+                p.setPen(QPen(accent, max(1.2, gap * 0.34), Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(QPointF(x, edge), QPointF(x, edge + (hh if hang else -hh)))
+            p.restore()
+        else:
+            frac = {"Pill": 0.5, "Notch": 0.40, "Taskbar": 0.56}[shape]
+            cy = r.top() + r.height() * frac
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 50)); p.drawEllipse(QPointF(cx, cy), 9 * s * k / 1.5 * 1.1, 9 * s * k / 1.5 * 1.1)
+            p.setBrush(accent); p.drawEllipse(QPointF(cx, cy), 5.2 * s * k / 1.5 * 1.1, 5.2 * s * k / 1.5 * 1.1)
 
 
 class IslandDesigner(Card):
@@ -329,7 +348,7 @@ class IslandDesigner(Card):
         self.body.addWidget(intro)
 
         # ---- live preview
-        self.kinds = Segmented(["Idle", "Music", "Listening", "Chat"], "Idle")
+        self.kinds = Segmented(["Idle", "Music", "Video", "Listening", "Chat"], "Idle")
         self.kinds.changed.connect(self._show)
         pr = QHBoxLayout()
         pr.addWidget(_muted("Preview", 9))
@@ -361,7 +380,7 @@ class IslandDesigner(Card):
             self.body.addWidget(_row(title, tip, c))
             return c
 
-        self.shape = seg("IslandShape", ["Pill", "Notch"], "Pill", "Shape", "Pill floats just below the top edge. Notch hangs from the very top, like the design.")
+        self.shape = seg("IslandShape", ["Pill", "Notch", "Taskbar"], "Pill", "Shape", "Pill floats just below the top edge. Notch hangs from the very top. Taskbar rises from the top of your taskbar and grows upward.")
         self.idle = seg("IslandIdle", ["Auto", "Dot", "Wave"], "Auto", "Idle display", "Auto: a lit dot - and a live beat wave while music plays. Dot / Wave force one of them.")
         self.listen = seg("IslandListenStyle", ["Bar", "Orb"], "Bar", "While listening", "Bar: an island bar with your orb and ribbon. Orb: just the orb you picked on the Home page, with no background.")
         try:
@@ -386,6 +405,7 @@ class IslandDesigner(Card):
         self.collapse = _Slider(0, 15, cs, " s")
         self.collapse.changed.connect(lambda v: self._save("IslandChatCollapse", str(v)))
         self.body.addWidget(_row("Fold chat back after", "Seconds of inactivity (never while you type or Jarvis is busy). 0 = stay open until you close it.", self.collapse))
+        self.stream = sw("IslandStreamSync", True, "StreamSync for videos", "When a video plays on the same display as the island, it becomes a slim bar; tap it for controls. A video on another display changes nothing, and waking Jarvis always shows the listening look.")
         self.hover = sw("IslandMusicHover", True, "Hover opens the music player", "Rest the pointer on the idle island while music plays to see the player.")
         self.ask = sw("IslandWidgetsOnAsk", True, "Answers as widgets", "Weather, reminders, system and music answers appear as the designed widgets.")
         self.over = sw("IslandOverFullscreen", True, "Stay above full-screen apps", "Keeps the island visible over games and videos.")

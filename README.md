@@ -3,6 +3,36 @@
 Calm light/dark interface, a Siri-style **Dynamic Island**, voice + text control, multi-display window management,
 cloud **and local** AI with automatic fallback. Windows 10/11 is the primary target.
 
+## What's new in v4.1 (fixes from real-PC testing + new designs)
+
+**Fixed**
+* **Black island on tap** - the chat panel could end up invisible when it resized while opening. It now always appears (regression test included).
+* **"Set volume to 40" without doing it** - the AI sometimes *said* it was done without calling the tool. Requests that obviously need a tool
+  (volume, open / close, reminders, "what are my reminders", "which song" ...) now force a real tool call, and the false-claim detector understands
+  phrasing like "The volume has been set to 40%".
+* **Audio ducking lowered Jarvis instead of other apps** - Jarvis's own audio is now recognised whatever process Windows attributes it to
+  (this process, its launcher / terminal, the interpreter). Settings > Audio ducking > *Test ducking* shows exactly which apps it sees;
+  `Data/Logs/jarvis.log` says what was lowered.
+* **Garbled image replies and wrong shapes** - image requests get a fixed reply (no second AI call), wall-of-dots output is never shown, and
+  "9:16", "16 by 9", "portrait", "tall" ... really change the picture's shape (and are not painted into the picture).
+* **WhatsApp / Telegram** - the old scripts typed blindly (into a terminal, if that was in front). `Backend/Messenger.py` checks the app window before
+  every key, refuses to type elsewhere, handles PyAutoGUI's mouse-corner fail-safe in plain words, and reports the REAL outcome afterwards.
+* The main window is clamped to the display it opens on (the "Unable to set geometry" warning).
+
+**New**
+* **Notch** redrawn from your SVG, plus a **Taskbar** shape that rises from the top of the taskbar and grows upward (Customize > Dynamic Island > Shape).
+* **StreamSync mode** - when a video plays on the island's own display the island becomes the slim trapezoid bar from your design (title scrolls, equalizer
+  moves). Click it for controls: previous / -10 s / play / +10 s / next, volume, Ask Jarvis, Hide for this video. A video on another display changes
+  nothing; waking Jarvis always shows the listening look, then returns to the bar. Settings: *StreamSync for videos*.
+* **Music widget** redesigned: colours from the album art, gradient spectrum, scrolling title, pulsing play button, volume. The idle beat wave now uses thin
+  separated bars like your design.
+* **Picture previews** keep the picture's real shape (no square crop), are bigger on the island, and open in an in-app **viewer** (click the picture):
+  zoom, pan, variations, copy, save a copy. Open / Folder / Copy sit under every picture.
+* **Dialogs** (import / export, colour picker, picture viewer) use native Windows file dialogs, a themed colour picker and dark title bars.
+* **Siri-style wake word** - install `openwakeword` and say **"Hey Jarvis"**: a tiny always-on engine listens, and speech recognition runs only after it
+  fires (before, every sound was sent to Google speech-to-text just to look for "Jarvis"). Settings > Voice: engine (auto / openwakeword / porcupine /
+  speech / off) and sensitivity. Porcupine still works with a key.
+
 ## What's new in v4
 
 **One brain.** Everything you say - typed or spoken - now goes to the chat AI *first*. It fixes speech-recognition slips, decides what you

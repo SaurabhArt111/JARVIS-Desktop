@@ -164,3 +164,47 @@ def test_two_websites_one_card_one_direct_open(monkeypatch, ctx):
     script(monkeypatch, AIMessage("Opening both.", [ToolCall("open", {"target": "youtube"}), ToolCall("open", {"target": "github"})]))
     r = Agent.run("open youtube and github", ctx)
     assert r.card["type"] == "browse" and r.card["url"].endswith("youtube.com") and r.extra["open_now"] == ["https://github.com"]
+
+
+# ---------------------------------------------------------------------------------- the bugs seen on a real PC
+def test_a_request_that_needs_a_tool_cannot_be_answered_with_words(monkeypatch, ctx):
+    """Real log: 'set volume to 40' -> the AI said 'The volume has been set to 40%.' WITHOUT calling the tool. It is now made to act."""
+    ran, forced = [], []
+    monkeypatch.setitem(Tools.HANDLERS, "system", lambda a, c: (ran.append(a), Tools.Outcome(True, "Volume set to 40 percent.", Result("Volume set to 40 percent.")))[1])
+    replies = iter([AIMessage("The volume has been set to 40%."),                                          # the lie
+                    AIMessage("", [ToolCall("system", {"action": "volume_set", "value": "40"})]),
+                    AIMessage("Volume is at 40 percent now.")])
+
+    def fake(messages, tools, **kw):
+        forced.append(kw.get("force"))
+        return next(replies)
+    monkeypatch.setattr(LLM, "chat_tools", fake)
+    r = Agent.run("set volume to 40", ctx)
+    assert ran == [{"action": "volume_set", "value": "40"}]
+    assert forced[:2] == [False, True]                      # the retry REQUIRES a tool call
+    assert r.kind == "action" and "40" in r.text
+
+
+def test_a_plain_question_is_not_forced_to_use_a_tool(monkeypatch, ctx):
+    forced = []
+    monkeypatch.setattr(LLM, "chat_tools", lambda m, t, **kw: (forced.append(kw.get("force")), AIMessage("Volcanoes erupt when magma rises."))[1])
+    r = Agent.run("how do volcanoes work", ctx)
+    assert forced == [False] and r.kind == "chat"
+
+
+def test_garbled_model_output_is_never_shown(monkeypatch, ctx):
+    """Real screenshot: the reply to an image request was a wall of dots."""
+    wall = "The image of Iron Iron " + "...... " * 60 + "(Note: the image has been generated)."
+    assert Agent.garbled(wall) and not Agent.garbled("It is a sunny day in Ahmedabad, 31 degrees.")
+    monkeypatch.setitem(Tools.HANDLERS, "calculate", lambda a, c: Tools.Outcome(True, "2 + 2 = 4", Result("2 + 2 = 4"), True))
+    script(monkeypatch, AIMessage("", [ToolCall("calculate", {"expression": "2+2"})]), AIMessage(wall))
+    r = Agent.run("what's 2+2 on my calculator", ctx)
+    assert "......" not in r.text and "4" in r.text
+
+
+def test_image_requests_get_a_fixed_reply_with_a_single_ai_call(monkeypatch, ctx):
+    n = []
+    monkeypatch.setitem(Tools.HANDLERS, "image", lambda a, c: Tools.Outcome(True, "started", Result("On it - I'm creating that image now.", card={"type": "generating", "job": "j", "prompt": "x"})))
+    monkeypatch.setattr(LLM, "chat_tools", lambda *a, **k: (n.append(1), AIMessage("", [ToolCall("image", {"prompt": "iron man in space", "aspect": "9:16"})]))[1])
+    r = Agent.run("make image of iron man in space", ctx)
+    assert len(n) == 1 and r.text == "On it - I'm creating that image now." and r.card["type"] == "generating"

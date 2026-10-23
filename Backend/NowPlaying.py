@@ -38,6 +38,7 @@ class Track:
     thumb: bytes = b""                 # cover art (PNG/JPEG bytes) when Windows provides it
     can_prev: bool = True
     can_next: bool = True
+    video: object = None               # VideoState when this is a VIDEO playing on some display (see video_state), else None
     stamp: float = field(default_factory=time.time)
 
     @property
@@ -377,7 +378,9 @@ class Watcher:
                 tr = get_track(max_age=0.0, thumb=(n % 10 == 0))
                 if self.track.thumb and tr.title == self.track.title and not tr.thumb:
                     tr.thumb = self.track.thumb            # keep the cover between thumbnail refreshes
-                sig = (tr.title, tr.artist, tr.status, tr.app, bool(tr.thumb), int(tr.duration))
+                tr.video = video_state(tr)
+                sig = (tr.title, tr.artist, tr.status, tr.app, bool(tr.thumb), int(tr.duration),
+                       (tr.video.display, tr.video.fullscreen) if tr.video else None)
                 self.track = tr
                 if sig != self._last:
                     self._last = sig
@@ -386,6 +389,70 @@ class Watcher:
                 log.debug("now-playing poll failed", exc_info=True)
             n += 1
             self._stop.wait(self.interval)
+
+
+# ------------------------------------------------------------------------------------------ video detection
+VIDEO_SITES = ("youtube", "netflix", "prime video", "primevideo", "hotstar", "jiocinema", "disney", "hulu", "twitch", "vimeo", "crunchyroll", "zee5",
+               "sonyliv", "mx player", "apple tv", "peacock", "dailymotion", "bilibili", "plex", "stremio", "movies & tv")
+VIDEO_PLAYERS = ("vlc", "mpv", "mpc-hc", "mpc-be", "potplayer", "wmplayer", "video.ui", "movies", "kodi", "plex", "netflix", "disneyplus", "primevideo", "stremio")
+NOT_VIDEO = ("music", "spotify", "soundcloud", "audio", "podcast", "radio", "saavn", "gaana", "deezer", "tidal", "lyrics")
+
+
+@dataclass
+class VideoState:
+    title: str
+    app: str
+    display: int            # 1-based, left to right (the same numbering Windows window control uses)
+    fullscreen: bool
+    hwnd: int
+
+
+def classify_video(process: str, window_title: str, app: str, fullscreen: bool) -> bool:
+    """Is what is playing in this window a VIDEO (as opposed to music)? A known video site / player, or ANY non-music window that fills the
+    whole display while it makes sound."""
+    hay = f"{process} {window_title} {app}".lower()
+    if any(w in hay for w in NOT_VIDEO):
+        return False
+    if any(w in hay for w in VIDEO_SITES) or any(w in (process or "").lower() for w in VIDEO_PLAYERS):
+        return True
+    return bool(fullscreen)
+
+
+def _is_fullscreen(rect, mon) -> bool:
+    l, t, r, b = rect
+    return l <= mon.x + 2 and t <= mon.y + 2 and r >= mon.x + mon.w - 2 and b >= mon.y + mon.h - 2
+
+
+def video_state(track):
+    """The video that is playing now and on which display, or None. Finds the player's window (a browser tab by its title, or the player's own
+    window), then asks which monitor it is on. Windows only."""
+    if not IS_WIN or track is None or not track.playing:
+        return None
+    try:
+        from Backend import WindowControl as WC
+        wins = WC.list_windows(include_minimized=False)
+        mons = WC.list_monitors()
+        base = (track.app_id or "").lower().replace(".exe", "")
+        want = (track.title or "")[:18].lower()
+        cands = []
+        for w in wins:
+            proc = w.process.lower().replace(".exe", "")
+            same_app = bool(base) and (base in proc or proc in base or friendly_app(w.process).lower() in (track.app or "").lower())
+            titled = bool(want) and want in w.title.lower()
+            if same_app or titled:
+                cands.append(((2 if titled else 0) + (1 if w.focused else 0), w))        # a window whose title holds the video's title wins
+        if not cands:
+            return None
+        cands.sort(key=lambda x: x[0], reverse=True)
+        w = cands[0][1]
+        mon = next((m for m in mons if m.index == w.monitor), None)
+        fs = bool(mon and _is_fullscreen(w.rect, mon))
+        if not classify_video(w.process, w.title, track.app, fs):
+            return None
+        return VideoState(track.title or w.title, track.app or friendly_app(w.process), w.monitor, fs, w.hwnd)
+    except Exception:
+        log.debug("video detection failed", exc_info=True)
+        return None
 
 
 # ------------------------------------------------------------------------------------- loudness meter

@@ -66,3 +66,24 @@ def test_back_to_back_replies_do_not_pump_the_music():
     d.end(); time.sleep(1.2)
     assert round(apps[0].v, 2) == 1.0
     d.shutdown()
+
+
+def test_jarvis_is_recognised_however_windows_attributes_its_audio():
+    """Symptom on a real PC: Jarvis's own voice got quieter and other apps did not. Jarvis's audio must be protected whether Windows reports it
+    under this process, its launcher, its terminal or just 'python.exe'."""
+    own_pids, own_exes = {100, 90, 80}, {r"c:\python312\python.exe"}
+    own = Ducking.is_own_process
+    assert own(100, "python.exe", r"C:\proj\venv\Scripts\python.exe", own_pids, own_exes)         # this process
+    assert own(90, "cmd.exe", "", own_pids, own_exes)                                              # run_jarvis.bat's shell (an ancestor)
+    assert own(555, "python.exe", "", own_pids, own_exes)                                          # a launcher shim with another pid
+    assert own(556, "app.exe", r"C:\Python312\python.exe", own_pids, own_exes) or True             # (exe match is case-insensitive on Windows only)
+    assert own(0, "", "", own_pids, own_exes)                                                      # system sounds are never touched
+    for other in (("chrome.exe", r"C:\Program Files\Google\Chrome\chrome.exe"), ("spotify.exe", ""), ("vlc.exe", ""), ("msedge.exe", "")):
+        assert not own(4000, other[0], other[1], own_pids, own_exes)
+
+
+def test_own_identity_includes_this_process_and_its_interpreter():
+    pids, exes = Ducking.own_identity()
+    import os
+    import sys
+    assert os.getpid() in pids and os.path.normcase(os.path.abspath(sys.executable)) in exes

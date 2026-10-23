@@ -72,8 +72,8 @@ def test_duplicate_submits_run_once(engine, app, monkeypatch):
     monkeypatch.setattr(LLM, "chat_tools", lambda *a, **k: (n.append(1), AIMessage("ok"))[1])
     got = []
     engine.assistantSaid.connect(got.append)
-    engine.submit("which song is playing", "text")
-    engine.submit("which song is playing", "text")          # the double submit seen in the bug report
+    engine.submit("tell me a joke", "text")
+    engine.submit("tell me a joke", "text")                 # the double submit seen in the bug report
     end = time.time() + 2
     while time.time() < end:
         app.processEvents()

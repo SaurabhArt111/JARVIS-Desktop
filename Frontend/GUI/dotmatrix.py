@@ -25,9 +25,10 @@ class DotMatrix(QWidget):
     revealed = pyqtSignal()
     clicked = pyqtSignal()
 
-    def __init__(self, n=26, pal=None, color=None, parent=None, fps=30, speed=1.0, rounded=True, caption=True):
+    def __init__(self, n=26, pal=None, color=None, parent=None, fps=30, speed=1.0, rounded=True, caption=True, aspect=1.0):
         super().__init__(parent)
         self.n = n
+        self.aspect = 1.0
         self.pal = pal
         self._color = QColor(color) if color else None
         self.speed = speed
@@ -37,9 +38,8 @@ class DotMatrix(QWidget):
         self._t = random.random() * 20
         self._seed = [(random.random() * 6.28, 0.18 + random.random() * 0.33, 0.14 + random.random() * 0.30, random.random() * 6.28,
                        0.20 + random.random() * 0.34, random.random() * 6.28) for _ in range(3)]
-        ii, jj = np.meshgrid(np.arange(n), np.arange(n))
-        self._u = (ii + 0.5) / n
-        self._v = (jj + 0.5) / n
+        self.rows = n
+        self.set_aspect(aspect)
         self._quiet = 0.0           # 0 = animating, 1 = error / idle
         self._pix = None
         self._reveal_t = None       # None | 0..1
@@ -51,6 +51,16 @@ class DotMatrix(QWidget):
         self._interval = int(1000 / fps)
 
     # ------------------------------------------------------------------ API
+    def set_aspect(self, aspect: float):
+        """Width / height of the picture being made: the grid keeps square cells, so a 9:16 picture gets a tall grid."""
+        aspect = max(0.3, min(3.2, float(aspect or 1.0)))
+        self.aspect = aspect
+        self.rows = max(6, min(70, int(round(self.n / aspect))))
+        ii, jj = np.meshgrid(np.arange(self.n), np.arange(self.rows))
+        self._u = (ii + 0.5) / self.n
+        self._v = (jj + 0.5) / self.rows
+        self.update()
+
     def set_caption(self, text):
         self.caption = text or ""
         self.update()
@@ -115,7 +125,7 @@ class DotMatrix(QWidget):
     # ------------------------------------------------------------------ the brightness field
     def _field(self):
         t = self._t
-        b = np.full((self.n, self.n), 0.045)
+        b = np.full((self.rows, self.n), 0.045)
         for k, (ph, fx, fy, ph2, fa, ph3) in enumerate(self._seed):
             cx = 0.5 + 0.36 * math.sin(t * fx * 1.3 + ph)
             cy = 0.5 + 0.36 * math.sin(t * fy * 1.1 + ph2 + k)
@@ -131,9 +141,10 @@ class DotMatrix(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
         cap_h = 22 if (self.show_caption and (self.caption or self._error)) else 0
-        side = max(10, min(w, h - cap_h))
-        ox, oy = (w - side) / 2, (h - cap_h - side) / 2
-        pitch = side / self.n
+        rw = max(10.0, min(float(w), (h - cap_h) * self.aspect))              # the biggest rectangle of the picture's shape that fits
+        rh = rw / self.aspect
+        ox, oy = (w - rw) / 2, (h - cap_h - rh) / 2
+        pitch = rw / self.n
         pal = self.pal or theme.C
         base = self._color or QColor(pal["accent"])
         dim = theme.mix(QColor(8, 12, 24), base, 0.35)
@@ -145,12 +156,12 @@ class DotMatrix(QWidget):
         cover = None
         if reveal is not None and self._pix is not None:
             cover = QPainterPath()
-        for j in range(self.n):
+        for j in range(self.rows):
             for i in range(self.n):
                 b = float(f[j, i])
                 cx, cy = ox + (i + 0.5) * pitch, oy + (j + 0.5) * pitch
                 if reveal is not None:
-                    order = (math.hypot(i - self.n / 2 + 0.5, j - self.n / 2 + 0.5) / (self.n * 0.72)) * 0.55 + random_hash(i, j) * 0.30
+                    order = (math.hypot(i - self.n / 2 + 0.5, j - self.rows / 2 + 0.5) / (max(self.n, self.rows) * 0.72)) * 0.55 + random_hash(i, j) * 0.30
                     local = max(0.0, min(1.0, (reveal - order * 0.7) / 0.30))
                     if cover is not None and local > 0.0:
                         s = pitch * (0.35 + 0.80 * local)                       # tiles swell past their cell so they merge into one picture
@@ -166,12 +177,12 @@ class DotMatrix(QWidget):
 
         if cover is not None:
             p.save()
-            clip = QPainterPath(); clip.addRoundedRect(QRectF(ox, oy, side, side), side * 0.05 if self.rounded else 0, side * 0.05 if self.rounded else 0)
+            rad = min(rw, rh) * 0.05 if self.rounded else 0
+            clip = QPainterPath(); clip.addRoundedRect(QRectF(ox, oy, rw, rh), rad, rad)
             cover = clip if reveal >= 0.999 else cover.intersected(clip)       # finished: the whole picture, no seams
             p.setClipPath(cover)
-            src = self._pix
-            sc = src.scaled(int(side), int(side), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-            p.drawPixmap(int(ox + (side - sc.width()) / 2), int(oy + (side - sc.height()) / 2), sc)
+            sc = self._pix.scaled(int(round(rw)), int(round(rh)), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)      # (same shape: no real cropping)
+            p.drawPixmap(int(ox + (rw - sc.width()) / 2), int(oy + (rh - sc.height()) / 2), sc)
             p.restore()
 
         if cap_h:

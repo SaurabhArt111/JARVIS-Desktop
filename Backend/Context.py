@@ -89,11 +89,19 @@ _DOING = re.compile(
 _TALK = re.compile(r"\b(?:is|are|was|were|can|could|helps?|requires?|means?|makes?|would|should|may|might|usually|often)\b", re.I)
 
 
+_VERBS = (r"set|changed|raised|lowered|increased|decreased|turned|muted|unmuted|opened|closed|started|stopped|paused|resumed|played|skipped|moved|snapped|"
+          r"saved|sent|created|scheduled|added|updated|locked|minimi[sz]ed|maximi[sz]ed|adjusted|switched|launched|cancelled|canceled|removed|written|generated")
+# "The volume has been set to 40%." / "Volume is now at 40." / "I've set a timer." / "All set." - claims that need a tool to be true
+_PASSIVE = re.compile(rf"\b(?:has|have|had|is|are|was|were)\s+(?:now\s+|been\s+|just\s+|successfully\s+|already\s+)*(?:{_VERBS})\b|"
+                      rf"\bI(?:'ve|\s+have|\s+just|'ll\s+have)?\s+(?:now\s+|just\s+)?(?:{_VERBS})\b|\ball set\b|\bnow (?:at|set to) \d+|"
+                      rf"\b(?:volume|brightness|timer|reminder|alarm|note)\s+(?:is\s+)?(?:{_VERBS})\b", re.I)
+
+
 def claims_action(answer: str) -> bool:
     """True when a chat answer says it changed a note / reminder OR did something on the computer (opened, launched, played, muted ...).
     The chat AI can do none of that, so such a claim is false."""
     a = (answer or "").strip()
-    if _CLAIM.search(a) or _DONE.search(a):
+    if _CLAIM.search(a) or _DONE.search(a) or _PASSIVE.search(a):
         return True
     return len(a) <= 100 and bool(_DOING.match(a)) and not _TALK.search(a)     # short "Opening GTA V. Enjoy." - but not "Playing the piano is relaxing."
 
