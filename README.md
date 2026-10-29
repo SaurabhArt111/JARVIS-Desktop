@@ -22,8 +22,12 @@ cloud **and local** AI with automatic fallback. Windows 10/11 is the primary tar
 * **Chat session** - keep chatting within 5 minutes (*Customize > Chat session*) and tapping the island opens the whole scrolling conversation, which then
   stays open until you have been idle that long. After a longer break you get just a small input bar. A new *input bar only* button minimises the
   conversation without losing it.
-* **New Listening / Thinking bar** (every shape): glowing mic orb that follows your voice, shimmering "Listening…", live voice bars driven by the microphone
-  level, and an aurora that circles the island's edge. Thinking shows a spinner and the live status.
+* **Taskbar island blends with the taskbar** - it reads the colour of your real taskbar (the pixels next to it, else Windows' light / dark and accent
+  settings), is a little see-through like it, with the taskbar's own hairline edge and no seam where they meet. *Customize > Blend with the taskbar*.
+* **StreamSync for full-screen games** - when Windows reports a full-screen game (also while it is quiet, e.g. in a menu), the island becomes the
+  StreamSync bar with the game's name. (Games in true exclusive full screen hide every overlay - use borderless / windowed full screen.)
+* **Softer lights** - the StreamSync rim and the island outline are much less bright. The classic flowing glass Listening bar is back (the experimental
+  one and its glowing rim were removed).
 
 ## v4.1 (fixes from real-PC testing + new designs)
 

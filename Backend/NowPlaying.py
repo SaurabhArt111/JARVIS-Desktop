@@ -378,9 +378,9 @@ class Watcher:
                 tr = get_track(max_age=0.0, thumb=(n % 10 == 0))
                 if self.track.thumb and tr.title == self.track.title and not tr.thumb:
                     tr.thumb = self.track.thumb            # keep the cover between thumbnail refreshes
-                tr.video = video_state(tr)
+                tr.video = video_state(tr) or game_state()
                 sig = (tr.title, tr.artist, tr.status, tr.app, bool(tr.thumb), int(tr.duration),
-                       (tr.video.display, tr.video.fullscreen) if tr.video else None)
+                       (tr.video.display, tr.video.fullscreen, tr.video.kind, tr.video.hwnd) if tr.video else None)
                 self.track = tr
                 if sig != self._last:
                     self._last = sig
@@ -405,6 +405,7 @@ class VideoState:
     display: int            # 1-based, left to right (the same numbering Windows window control uses)
     fullscreen: bool
     hwnd: int
+    kind: str = "video"     # "video" (something with a picture and sound) | "game" (a full-screen game, reported by Windows even while it is quiet)
 
 
 def classify_video(process: str, window_title: str, app: str, fullscreen: bool) -> bool:
@@ -474,6 +475,37 @@ def video_state(track):
     except Exception:
         log.debug("video detection failed", exc_info=True)
         return None
+
+
+def _notification_state() -> int:
+    """Windows' own answer to 'is a full-screen game running?': SHQueryUserNotificationState (3 = a Direct3D full-screen application). -1 = unknown."""
+    try:
+        import ctypes
+        st = ctypes.c_int(0)
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(st)) == 0:
+            return int(st.value)
+    except Exception:
+        pass
+    return -1
+
+
+def game_state():
+    """A full-screen game (Windows says a Direct3D full-screen app is running and one window fills a display), also while it is quiet - the sound
+    based detection above only sees it while it makes noise. Never anything that is just a window or a slide show."""
+    if not IS_WIN or _notification_state() != 3:
+        return None
+    try:
+        from Backend import WindowControl as WC
+        mons = {m.index: m for m in WC.list_monitors()}
+        for w in sorted(WC.list_windows(include_minimized=False), key=lambda x: not x.active):
+            proc = w.process.lower().replace(".exe", "")
+            mon = mons.get(w.monitor)
+            if proc and proc not in _SHELL_PROCS and mon is not None and _is_fullscreen(w.rect, mon):
+                title = (w.title or friendly_app(w.process) or proc).strip()
+                return VideoState(title[:60], "Game", w.monitor, True, w.hwnd, "game")
+    except Exception:
+        log.debug("game detection failed", exc_info=True)
+    return None
 
 
 def _fullscreen_sound_windows(wins, by_index):

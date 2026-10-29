@@ -100,6 +100,7 @@ DEFAULTS = {
     "VoiceMuted": "Off",            # Jarvis's voice is muted everywhere (title-bar speaker / island speaker)
     "WakeSensitivity": "medium",    # low | medium | high - how readily the wake word fires
     "IslandStreamSync": "On",       # video on the island's display: the island becomes the StreamSync bar (Pill, Notch and Taskbar)
+    "IslandTaskbarSync": "On",      # Taskbar shape: take the colour / transparency of the Windows taskbar so the island blends into it
     "IslandStreamFullscreenOnly": "Off",   # ... only when that video is full screen (a video in a normal window leaves the island alone)
     "IslandWidgetsOnAsk": "On",     # weather / system / reminders / music answers appear as island widgets
 

@@ -98,3 +98,26 @@ def test_a_player_that_does_not_talk_to_windows_is_found_by_its_sound(monkeypatc
 def test_nothing_playing_means_no_video(monkeypatch):
     _world(monkeypatch, [_win(1, "Peaky Blinders - YouTube - Google Chrome", "chrome", 1, (0, 0, 1920, 1080))])
     assert NP.video_state(NP.Track(title="x", status="paused")) is None and NP.video_state(None) is None
+
+
+def test_a_fullscreen_game_is_recognised_from_windows_own_state_even_when_quiet(monkeypatch):
+    _world(monkeypatch, [_win(1, "Forza Horizon 5", "forzahorizon5", 2, (1920, 0, 4480, 1440), active=True),
+                         _win(2, "Notes", "notepad", 1, (100, 100, 800, 600))])
+    monkeypatch.setattr(NP, "_notification_state", lambda: 3)                 # a Direct3D full-screen application is running
+    g = NP.game_state()
+    assert g is not None and g.kind == "game" and g.display == 2 and g.hwnd == 1 and g.title == "Forza Horizon 5"
+    monkeypatch.setattr(NP, "_notification_state", lambda: 2)                 # an ordinary busy / full-screen window is not a game
+    assert NP.game_state() is None
+    monkeypatch.setattr(NP, "_notification_state", lambda: 3)
+    _world(monkeypatch, [_win(2, "Notes", "notepad", 1, (100, 100, 800, 600), active=True), _win(3, "Desktop", "explorer", 1, (0, 0, 1920, 1080))])
+    assert NP.game_state() is None                                            # the shell filling the display is not a game
+
+
+def test_taskbar_style_falls_back_to_the_windows_settings():
+    from Frontend.GUI import taskbarstyle as T
+    st = T.current(None)
+    assert st["rgb"] == T.DARK_RGB and not st["light"] and 200 < st["alpha"] <= 255 and not st["sampled"]
+    assert T.lightness((243, 243, 243)) > 150 > T.lightness((32, 32, 32))
+    pts = T.probe_points(1000, 1047)
+    assert len(pts) >= 4 and all(y == 1047 for _x, y in pts) and min(x for x, _ in pts) < 1000 < max(x for x, _ in pts)
+    assert T.sample_pixels(pts) is None                                       # no screen to read off Windows

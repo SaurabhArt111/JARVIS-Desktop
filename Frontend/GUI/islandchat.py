@@ -80,7 +80,7 @@ class MiniBubble(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         user = self.role == "user"
         acc = QColor(self.pal["accent"])
-        c = _mix(acc, "#000000", 0.24) if user else QColor("#333336")
+        c = _mix(acc, "#000000", 0.24) if user else QColor(self.pal.get("bubble", "#333336"))
         p.setPen(Qt.NoPen)
         p.setBrush(c)
         p.drawRoundedRect(QRectF(self.rect()), 17, 17)
@@ -113,7 +113,7 @@ class TypingDots(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(0, 3, 62, 24)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#333336"))
+        p.setBrush(QColor(self.pal.get("bubble", "#333336")))
         p.drawRoundedRect(r, 12, 12)
         acc = QColor(self.pal["accent"])
         for i in range(3):

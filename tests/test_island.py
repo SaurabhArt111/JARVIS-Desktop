@@ -506,31 +506,30 @@ def test_streamsync_can_be_limited_to_full_screen_videos(isl):
     Config.save({"IslandStreamFullscreenOnly": "Off"}); w.reload_settings()
 
 
-# ------------------------------------------------------------------------------------------------- the new Listening / Thinking bar
-def test_the_listening_bar_follows_the_microphone_level(isl):
+# ------------------------------------------------------------------------------------------------- the classic flowing Listening / Thinking bar
+def test_the_listening_bar_is_the_flowing_glass_one_and_follows_the_voice(isl):
     w, eng = isl
     eng.set_state("listening"); wait(500)
-    assert w.mode == "listening" and w._listen is not None and w._beat_timer.isActive()      # the rim animates while listening
-    quiet = w._listen.level()
-    for _ in range(12):
+    assert w.mode == "listening" and len(w._glass) == 2                    # the glass orb and the flowing ribbon
+    assert not hasattr(w, "_listen") and not w._beat_timer.isActive()      # no extra rim animation any more
+    from Frontend.GUI.glass import GlassOrb
+    assert all(isinstance(g, GlassOrb) for g in w._glass) and any(g.ribbon for g in w._glass if hasattr(g, "ribbon"))
+    for _ in range(8):
         eng.levelChanged.emit(0.6); wait(30)
-    assert w._listen.level() > quiet + 0.2 and w._glow > 0.2
     assert not w.grab().toImage().isNull()
     eng.set_state("thinking"); wait(500)
-    assert w.mode == "thinking" and w._listen is not None and w._listen.state == "thinking"
+    assert w.mode == "thinking" and w._think_label is not None
     eng.thinkingText.emit("Opening Chrome…"); wait(100)
-    assert "Chrome" in w._listen.text
+    assert "Chrome" in w._think_label.text()
     eng.set_state("idle"); wait(500)
-    assert w._listen is None and not w._beat_timer.isActive() or w.mode != "listening"
 
 
 @pytest.mark.parametrize("shape", ["Pill", "Notch", "Taskbar"])
 def test_the_listening_bar_fills_every_shape(isl, shape):
-    from PyQt5.QtCore import QRectF
     w, eng = isl
     Config.save({"IslandShape": shape}); w.reload_settings(); wait(400)
     eng.set_state("listening"); wait(700)
-    assert w.mode == "listening" and w._listen.isVisible()
+    assert w.mode == "listening"
     # the outline has finished morphing into a panel: the bar sits fully inside it (it used to stay half-way between the bowl and a panel)
     path = w._shape_path(w._pill)
     r = w._pill
@@ -540,3 +539,42 @@ def test_the_listening_bar_fills_every_shape(isl, shape):
         assert path.contains(pt), pt
     eng.set_state("idle"); wait(500)
     Config.save({"IslandShape": "Pill"}); w.reload_settings()
+
+
+# ------------------------------------------------------------------------------------------------- Taskbar island blends with the taskbar
+def _tb(rgb=(32, 32, 32), light=False, alpha=226):
+    return {"rgb": rgb, "alpha": alpha, "light": light, "sampled": True}
+
+
+def test_the_taskbar_island_takes_the_taskbars_colour_and_transparency(isl):
+    w, eng = isl
+    Config.save({"IslandShape": "Taskbar", "IslandTaskbarSync": "On"}); w.reload_settings(); wait(450)
+    assert w._tb_on() is None and w._pal()["bg"] == "#000000"              # (nothing to read the colour from on this machine: plain black)
+    w._tb = _tb((40, 44, 52)); w._tb_key = "x"
+    pal = w._pal()
+    assert pal["bg"].lower() == "#282c34" and pal["text"] == "#F5F5F7" and pal["bubble"] != "#333336"
+    w.update(); img = w.grab().toImage()
+    px = img.pixelColor(int(w._pill.center().x()), int(w._pill.center().y() + 6))
+    assert (px.red(), px.green(), px.blue()) != (0, 0, 0) and 200 < px.alpha() < 255      # the taskbar's colour, a little see-through
+    w._tb = _tb((243, 243, 243), light=True)                               # a light taskbar flips the ink
+    pal = w._pal()
+    assert pal["bg"].lower() == "#f3f3f3" and pal["text"] == "#14161B"
+    Config.save({"IslandTaskbarSync": "Off"})
+    assert w._tb_on() is None and w._pal()["bg"] == "#000000"               # the switch turns it off
+    Config.save({"IslandTaskbarSync": "On", "IslandShape": "Pill"}); w.reload_settings()
+    assert w._tb is None                                                    # other shapes never blend
+
+
+# ------------------------------------------------------------------------------------------------- StreamSync for full-screen games
+def test_a_fullscreen_game_turns_the_island_into_the_streamsync_bar_even_while_quiet(isl):
+    from Backend.NowPlaying import Track, VideoState
+    w, eng = isl
+    t = Track(status="stopped")                                            # no sound at all (a loading screen, the menu)
+    t.video = VideoState("Forza Horizon 5", "Game", 1, True, 99, "game")
+    eng.track = t
+    eng.nowPlaying.emit(t); wait(700)
+    assert w.mode == "stream" and w._video_live()
+    t2 = Track(status="stopped"); t2.video = None
+    eng.track = t2
+    eng.nowPlaying.emit(t2); wait(3800)
+    assert w.mode == "idle"

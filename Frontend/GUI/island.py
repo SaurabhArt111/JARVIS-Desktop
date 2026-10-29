@@ -24,10 +24,9 @@ from PyQt5.QtGui import QColor, QCursor, QGuiApplication, QLinearGradient, QPain
 from PyQt5.QtWidgets import (QApplication, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget)
 
 from Backend import Config, LLM
-from . import cards, icons, islandshapes, islandwidgets, theme
+from . import cards, icons, islandshapes, islandwidgets, taskbarstyle, theme
 from .glass import GlassOrb
 from .islandchat import ChatPanel
-from .listenbar import ListenBar, paint_rim
 from .theme import col
 from .widgets import IconButton
 
@@ -115,10 +114,11 @@ class DynamicIsland(QWidget):
         self._phase = 0.0
         self._gen_blend = 0.0                             # 0 = the idle outline, 1 = a flat bar wide enough for "Creating image…" (Notch / Taskbar)
         self._morph_h = IDLE_H                            # the height the island is growing to (the outline needs it to finish its morph)
-        self._listen = None                               # the Listening / Thinking bar widget while it is up
-        self._glow = 0.0                                  # level of the aurora rim while listening
         self._off_ticks = 0                               # cursor-follow dwell counter
-        self._placed = None                               # (bottom anchored?, display index) the window was last placed for
+        self._placed = None                               # whether the window was last placed standing on the taskbar
+        self._tb = None                                   # how the Windows taskbar looks right now (Taskbar shape: the island blends into it)
+        self._tb_key = None
+        self._tb_probe = None                             # (x, y) in physical pixels just inside the taskbar's top edge, where its colour is read
         self._track = None
         self._beat = islandwidgets.BeatModel(38)
         self._beat_t = time.perf_counter()
@@ -188,6 +188,7 @@ class DynamicIsland(QWidget):
         self._idle_style = Config.get("IslandIdle", "Auto").capitalize()
         self._listen_style = "Orb" if Config.get("IslandListenStyle", "Bar").lower() == "orb" else "Bar"
         self._stream_fs_only = Config.flag("IslandStreamFullscreenOnly", False)
+        self._sync_taskbar()
         try:
             self._scale = max(MIN_SCALE, min(MAX_SCALE, int(Config.get("IslandSize", "100")) / 100.0))
         except ValueError:
@@ -266,6 +267,12 @@ class DynamicIsland(QWidget):
                 if (rect[0], rect[1]) == (x, y):
                     break
                 WC.move_window(hwnd, x, y, topmost=Config.flag("IslandOverFullscreen", True))
+            rect = WC.window_rect(hwnd)
+            if self._bottom_anchored() and rect and mon.wy + mon.wh < mon.y + mon.h:       # a visible taskbar: read its colour just inside its top edge
+                self._tb_probe = ((rect[0] + rect[2]) // 2, mon.wy + mon.wh + 7)
+            else:
+                self._tb_probe = None
+            self._sync_taskbar()
             return True
         except Exception:
             return False
@@ -313,8 +320,45 @@ class DynamicIsland(QWidget):
         except Exception:
             pass
 
+    def _tb_on(self):
+        """The taskbar style to blend with (Taskbar shape, 'match the taskbar' on), or None."""
+        return self._tb if (self._shape == "Taskbar" and self._tb is not None and Config.flag("IslandTaskbarSync", True)) else None
+
     def _pal(self):
-        return theme.island_pal()
+        pal = theme.island_pal()
+        tb = self._tb_on()
+        if tb is None:
+            return pal
+        pal = dict(pal)
+        bg = QColor(*tb["rgb"])
+        white, black = QColor(255, 255, 255), QColor(0, 0, 0)
+        if tb["light"]:
+            pal.update(text="#14161B", muted="#5F6778", panel=theme.mix(bg, white, 0.5).name(), panel2=theme.mix(bg, black, 0.05).name(),
+                       border=theme.mix(bg, black, 0.14).name(), bubble=theme.mix(bg, black, 0.08).name())
+        else:
+            pal.update(text="#F5F5F7", muted="#A0A0A8", panel=theme.mix(bg, black, 0.2).name(), panel2=theme.mix(bg, white, 0.07).name(),
+                       border=theme.mix(bg, white, 0.12).name(), bubble=theme.mix(bg, white, 0.14).name())
+        pal["bg"] = bg.name()
+        return pal
+
+    def _sync_taskbar(self):
+        """Read the taskbar's colour (real pixels next to the island, else Windows' settings) so the island can look like part of it."""
+        if self._shape != "Taskbar" or not Config.flag("IslandTaskbarSync", True):
+            if self._tb is not None:
+                self._tb, self._tb_key = None, None
+                self.update()
+            return
+        if sys.platform != "win32":
+            return
+        try:
+            pts = taskbarstyle.probe_points(*self._tb_probe) if self._tb_probe else None
+            st = taskbarstyle.current(pts)
+        except Exception:
+            return
+        key = (tuple(c // 4 for c in st["rgb"]), st["alpha"], st["light"])
+        if key != self._tb_key:
+            self._tb, self._tb_key = st, key
+            self.update()
 
     def _accent(self):
         c = Config.get("IslandAccent", "").strip()
@@ -329,6 +373,7 @@ class DynamicIsland(QWidget):
         if sys.platform != "win32" or not self.isVisible():
             return
         self._verify_place()
+        self._sync_taskbar()
         if not Config.flag("IslandOverFullscreen", True):
             return
         try:
@@ -410,6 +455,7 @@ class DynamicIsland(QWidget):
         light = QColor(pal["bg"]).lightness() > 128
         path = self._shape_path(r)
         rad = min(r.height() / 2, 30)
+        tb = self._tb_on()
         if self._shape == "Pill":                          # soft outer glow (the notch / taskbar shapes are attached to an edge: no glow)
             for i in range(GLOW, 0, -2):
                 a = int(6 * (1 - i / GLOW) ** 1.8) + 1
@@ -419,19 +465,23 @@ class DynamicIsland(QWidget):
                 for i in range(5, 0, -1):
                     p.setPen(Qt.NoPen); p.setBrush(QColor(20, 30, 60, 5 * (6 - i)))
                     p.drawRoundedRect(r.adjusted(-i, -i + 2, i, i + 3), rad + i, rad + i)
-        p.setPen(Qt.NoPen); p.setBrush(QColor(pal["bg"]))
+        fill = QColor(pal["bg"])
+        if tb is not None:
+            fill.setAlpha(tb["alpha"])                     # a little see-through, like the taskbar itself
+        p.setPen(Qt.NoPen); p.setBrush(fill)
         p.drawPath(path)
-        if self._shape == "Pill" or self.mode != "idle":
-            p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), (110 if light else 85) if self.mode != "idle" else 60), 1.0)); p.setBrush(Qt.NoBrush)
+        if tb is not None:                                 # the taskbar's own hairline edge - and none along the seam where the island meets it
+            p.save()
+            if self._bottom_anchored():
+                p.setClipRect(QRectF(0, 0, WIN_W, r.bottom() - 1.5))
+            p.setPen(QPen(QColor(0, 0, 0, 46) if tb["light"] else QColor(255, 255, 255, 30), 1.0)); p.setBrush(Qt.NoBrush)
             p.drawPath(path)
-        if self._listen is not None and self.mode in ("listening", "thinking"):
-            self._paint_aurora(p, path, r)
+            p.restore()
+        elif self._shape == "Pill" or self.mode != "idle":
+            p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), (80 if light else 56) if self.mode != "idle" else 44), 1.0)); p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
         if self.mode == "idle":
             self._paint_idle(p, r, path, c)
-
-    def _paint_aurora(self, p, path, r):
-        pal = self._pal()
-        paint_rim(p, path, r.center(), self._accent_for(self.mode), QColor(pal["accent2"]), self._phase, self._glow, self.mode == "thinking")
 
     # -------------------------------------------------------------------------- idle contents
     def _paint_idle(self, p, r, path, c):
@@ -503,11 +553,11 @@ class DynamicIsland(QWidget):
         fill, rim = islandshapes.stream_paths(r)
         g = QLinearGradient(r.left(), 0, r.right(), 0)
         hot = 1.28 if self._hover else 1.0
-        edge, mid = QColor("#1F1B20"), QColor("#525252")
+        edge, mid = QColor("#1B181C"), QColor("#434345")
         g.setColorAt(0.0, edge); g.setColorAt(0.5, QColor(min(255, int(mid.red() * hot)), min(255, int(mid.green() * hot)), min(255, int(mid.blue() * hot)))); g.setColorAt(1.0, edge)
         p.setPen(Qt.NoPen)
         p.fillPath(fill, g)
-        p.fillPath(rim, QColor("#EBECEC"))
+        p.fillPath(rim, QColor(235, 236, 236, 92))          # a soft rim: the design's bright white line was too much against the video
         v = getattr(self._track, "video", None)
         if v is None:
             return
@@ -519,7 +569,7 @@ class DynamicIsland(QWidget):
         x = r.left() + 0.075 * r.width() + 4
         base = r.bottom() - h * 0.22
         for i in range(n):
-            amp = max(0.18, self._beat.v[(i * 5 + 3) % self._beat.n] * 2.2) if self._playing() else 0.18
+            amp = max(0.18, self._beat.v[(i * 5 + 3) % self._beat.n] * 2.2) if self._video_live() else 0.18
             p.setPen(QPen(c, bw, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(QPointF(x + i * (bw + gap), base), QPointF(x + i * (bw + gap), base - min(h * 0.58, h * 0.58 * amp)))
         tx0 = x + n * (bw + gap) + 8
@@ -546,10 +596,9 @@ class DynamicIsland(QWidget):
         now = time.perf_counter()
         dt_ = min(0.08, now - self._beat_t)
         if self._meter_wanted():
-            self._beat.step(dt_, self._playing())
+            self._beat.step(dt_, self._playing() or self._video_live())
             self._marq += dt_ * 28.0                       # StreamSync title marquee speed (px / s)
         self._phase += dt_
-        self._glow = max(0.0, self._glow - dt_ * 1.6)
         goal = self._gen_goal()
         if self._gen_blend != goal:
             self._gen_blend = max(0.0, min(1.0, self._gen_blend + (dt_ / 0.28 if goal > self._gen_blend else -dt_ / 0.28)))
@@ -580,7 +629,7 @@ class DynamicIsland(QWidget):
             return True
         if self._gen_blend != self._gen_goal():
             return True
-        return self.mode in ("listening", "thinking") and self._listen is not None
+        return False
 
     def _beat_wanted(self):                                # (kept for older callers)
         return self._meter_wanted()
@@ -674,8 +723,6 @@ class DynamicIsland(QWidget):
         self._chat = None
         self._edit = None
         self._think_label = None
-        self._listen = None
-        self._glow = 0.0
         if self.mode != "idle":
             self._gen_blend = 0.0                             # (idle -> idle keeps it: the flat bar eases back into the bowl by itself)
         self._bare = False
@@ -762,11 +809,16 @@ class DynamicIsland(QWidget):
         scr = scr or self._screen()
         return (screens.index(scr) + 1) if scr in screens else 1
 
+    def _video_live(self):
+        """A video is playing - or a full-screen game is running (which Windows reports even while it is quiet)."""
+        v = getattr(self._track, "video", None)
+        return v is not None and (self._playing() or getattr(v, "kind", "video") == "game")
+
     def _stream_wanted(self):
         """A video is playing on THE SAME display as the island - for every shape (Pill, Notch and Taskbar). On another display the island stays in
         its normal idle state. With 'only full-screen' on, a video in a normal window does not count."""
         v = getattr(self._track, "video", None)
-        if not (Config.flag("IslandStreamSync", True) and self.enabled and v and self._playing()):
+        if not (Config.flag("IslandStreamSync", True) and self.enabled and v and self._video_live()):
             return False
         if self._stream_fs_only and not getattr(v, "fullscreen", False):
             return False
@@ -832,7 +884,7 @@ class DynamicIsland(QWidget):
 
     def _stream_sync(self):
         """Called when the track / video changes: enter or leave StreamSync (leaving waits 3 s so a pause or a seek does not make it flicker)."""
-        if not self._playing() or getattr(self._track, "video", None) is None:
+        if not self._video_live():
             if self._stream_hidden and not self._playing():
                 self._stream_hidden.clear()
         want = self._stream_wanted()
@@ -950,29 +1002,20 @@ class DynamicIsland(QWidget):
         content.show()
         self.update()
 
-    def _listen_bar(self, c, state, text, w):
-        lay = QHBoxLayout(c)
-        lay.setContentsMargins(0, 0, 0, 0)
-        bar = ListenBar(self._pal(), w, 52, state=state, text=text, accent=self._accent_for(state))
-        lay.addWidget(bar)
-        self._listen = bar
-        return lay
-
-    def _accent_for(self, state):
-        custom = Config.get("IslandAccent", "").strip()
-        if custom:
-            q = QColor(custom if custom.startswith("#") else "#" + custom)
-            if q.isValid():
-                return q
-        return QColor(self._pal()["accent2" if state == "thinking" else "accent"])
-
     def show_listening(self):
         self._follow_now()
         if self._listen_style == "Orb":
             self._present_orb("listening")
             return
-        self._present("listening", "accent", lambda c: self._listen_bar(c, "listening", "Listening", 324), 360, lambda c, l: 60)
-        self._sync_beat()
+
+        def build(c):
+            lay = self._row(c)
+            lay.addWidget(self._orb("listening"))
+            t = QLabel("Listening…"); t.setFont(theme.font(11.5, True)); t.setStyleSheet(f"color:{self._pal()['text']};")
+            lay.addWidget(t, 1)
+            lay.addWidget(self._ribbon("listening"))
+            return lay
+        self._present("listening", "accent", build, 360, lambda c, l: 60)
 
     def show_thinking(self, text="Thinking…"):
         self._follow_now()
@@ -981,11 +1024,14 @@ class DynamicIsland(QWidget):
             return
 
         def build(c):
-            lay = self._listen_bar(c, "thinking", text, 344)
-            self._think_label = self._listen
+            lay = self._row(c)
+            lay.addWidget(self._orb("thinking"))
+            t = QLabel(text if len(text) < 38 else text[:36] + "…"); t.setFont(theme.font(11, False)); t.setStyleSheet(f"color:{self._pal()['muted']};")
+            self._think_label = t
+            lay.addWidget(t, 1)
+            lay.addWidget(self._ribbon("thinking", 84, 30))
             return lay
         self._present("thinking", "accent2", build, 380, lambda c, l: 60, duration=360)
-        self._sync_beat()
 
     # ------------------------------------------------------------------ the chat
     # A chat SESSION: keep chatting within IslandChatSession minutes (default 5) and the island reopens the whole conversation as a scrolling
@@ -1340,9 +1386,6 @@ class DynamicIsland(QWidget):
         if self.mode == "listening":
             for g in self._glass:
                 g.set_level(v)
-            if self._listen is not None:
-                self._listen.set_level(v)
-                self._glow = max(self._glow, min(1.0, float(v) * 1.8))
 
     def _on_user(self, text, source):
         if source == "island":
