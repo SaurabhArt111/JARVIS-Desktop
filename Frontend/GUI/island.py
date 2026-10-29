@@ -3,10 +3,10 @@
 
 Idle      a tiny floating pill ("Pill") or a bowl attached to the top edge ("Notch"), with a lit dot - or, while music plays,
           a live beat wave that follows the real output loudness (as in the design). Hover it while music plays: the player opens.
-Tap       the pill folds out into a chat: a one-line input bar; send a message and the latest messages appear above it, the island
-          grows with every new message up to a fixed maximum height (then it scrolls), with a voice on/off switch, "open the full
-          chat" and a close button. It folds back after a few seconds of inactivity (never while you are typing, hovering or
-          Jarvis is working / speaking) and can be reopened any time.
+Tap       the pill folds out into a chat. Chat again and again within the session (5 minutes by default) and the conversation is
+          still there when you tap again - a scrolling chat that stays open until you have been idle for the whole session. After
+          a longer break you get a fresh, small input bar only (and the bar folds back after a few seconds). The conversation can also
+          be minimised to the input bar at any time. Never folds while you type, hover or Jarvis is working / speaking.
 Voice     listening / thinking / speaking show an island bar with your orb + ribbon - or, in "Orb" mode, just the orb you chose on the
           Home page with no background at all.
 Answers   rich results (weather, system, reminders, music ...) appear as the designed widgets; pictures show the dot-matrix animation
@@ -14,6 +14,7 @@ Answers   rich results (weather, system, reminders, music ...) appear as the des
 Beyond a notification pill: it is sized by its content (no clipping), follows the display you choose, stays above full-screen apps
 and queues nothing behind your back - a new request simply replaces the old card, while the chat keeps its history.
 """
+import math
 import sys
 import time
 
@@ -26,6 +27,7 @@ from Backend import Config, LLM
 from . import cards, icons, islandshapes, islandwidgets, theme
 from .glass import GlassOrb
 from .islandchat import ChatPanel
+from .listenbar import ListenBar, paint_rim
 from .theme import col
 from .widgets import IconButton
 
@@ -37,13 +39,41 @@ WAVE_W, WAVE_H = 104, 24
 CHAT_W = 580
 MAX_SCALE, MIN_SCALE = 1.40, 0.70
 ORB_MIN, ORB_MAX = 56, 150    # the fixed limits for the orb-only look
-CHAT_STALE_S = 300            # reopening within this time shows the conversation again; later it starts fresh
+CHAT_SESSION_DEFAULT = 5      # minutes: chat again within this time and the conversation (a scrolling chat) is still there; later it starts fresh
+GEN_STALE_S = 15 * 60         # a picture that has not reported back after this long is not "being created" any more
+TASKBAR_OVERLAP = 2           # px the Taskbar island sinks into the taskbar so no hairline of desktop shows between them
 WIDGET_CARDS = ("music", "calendar", "system", "weather")
 HIST_SKIP = ("browse", "notify", "level")
 
 
 def _lerp(a, b, t):
     return a + (b - a) * t
+
+
+def pick_monitor(monitors, pref, cursor):
+    """Which physical display the island belongs on. `monitors` are Windows monitor records (left to right), `pref` the IslandDisplay setting
+    ("cursor" | "primary" | "1" | "2" ...), `cursor` the pointer position in physical pixels."""
+    if not monitors:
+        return None
+    pref = (pref or "cursor").strip().lower()
+    if pref.isdigit() and 1 <= int(pref) <= len(monitors):
+        return monitors[int(pref) - 1]
+    if pref != "primary" and cursor is not None:
+        for m in monitors:
+            if m.x <= cursor[0] < m.x + m.w and m.y <= cursor[1] < m.y + m.h:
+                return m
+    return next((m for m in monitors if m.primary), monitors[0])
+
+
+def window_origin(bottom, mon, win_w, win_h, overlap=TASKBAR_OVERLAP):
+    """Top-left of the island window in PHYSICAL pixels (the unit Windows places windows in, whatever Qt's scaling thinks).
+    Top-anchored (Pill / Notch): centred on the display, flush with its top edge. Bottom-anchored (Taskbar): the window's bottom edge sits on the top
+    of the taskbar - the bottom of the work area - sunk `overlap` px into it so the two touch. `mon` has x, y, w, h and the work area wx, wy, ww, wh."""
+    if bottom:
+        work_bottom = mon.wy + mon.wh
+        sink = overlap if work_bottom < mon.y + mon.h else 0              # a taskbar really is there (not hidden / on another edge)
+        return mon.wx + (mon.ww - win_w) // 2, work_bottom - win_h + sink
+    return mon.x + (mon.w - win_w) // 2, mon.y
 
 
 class DynamicIsland(QWidget):
@@ -76,10 +106,19 @@ class DynamicIsland(QWidget):
         self._chat = None
         self._hist = []                                   # conversation of this session: (role, text, ts, card)
         self._hist_t = 0.0
+        self._compact_pref = False                        # the user minimised the conversation to the input bar (until the next message)
         self._last_activity = time.time()
         self._think_text = ""
         self._think_label = None
-        self._gen_jobs = set()
+        self._gen_jobs = {}                               # job id -> when it started (pruned by _gen_active: a lost "done" event can never stick)
+        self._gen_chk = 0.0
+        self._phase = 0.0
+        self._gen_blend = 0.0                             # 0 = the idle outline, 1 = a flat bar wide enough for "Creating image…" (Notch / Taskbar)
+        self._morph_h = IDLE_H                            # the height the island is growing to (the outline needs it to finish its morph)
+        self._listen = None                               # the Listening / Thinking bar widget while it is up
+        self._glow = 0.0                                  # level of the aurora rim while listening
+        self._off_ticks = 0                               # cursor-follow dwell counter
+        self._placed = None                               # (bottom anchored?, display index) the window was last placed for
         self._track = None
         self._beat = islandwidgets.BeatModel(38)
         self._beat_t = time.perf_counter()
@@ -107,6 +146,12 @@ class DynamicIsland(QWidget):
         self._stream_grace = QTimer(self); self._stream_grace.setSingleShot(True); self._stream_grace.timeout.connect(self._stream_recheck)
         self._top_timer = QTimer(self); self._top_timer.setInterval(2000); self._top_timer.timeout.connect(self._keep_on_top)
         self._top_timer.start()
+        self._gen_watch = QTimer(self); self._gen_watch.setInterval(1000); self._gen_watch.timeout.connect(self._gen_watch_tick)
+        for sig in ("screenAdded", "screenRemoved"):
+            try:
+                getattr(QGuiApplication.instance(), sig).connect(lambda *_: QTimer.singleShot(400, self._replace))
+            except Exception:
+                pass
         self.reload_settings()
 
         e = engine
@@ -127,6 +172,8 @@ class DynamicIsland(QWidget):
 
     def _set_pill(self, r):
         self._pill = r
+        if self._content is not None and self._bottom_anchored() and not self._bare:   # standing on the taskbar the top edge moves as the island grows
+            self._content.move(self._content.x(), int(r.top()) + 4)
         m = r.adjusted(-GLOW - 20, -GLOW, GLOW + 20, GLOW).toAlignedRect()
         self.setMask(QRegion(m.intersected(self.rect())))
         self.update()
@@ -140,6 +187,7 @@ class DynamicIsland(QWidget):
         self._shape = {"notch": "Notch", "taskbar": "Taskbar"}.get(Config.get("IslandShape", "Pill").lower(), "Pill")
         self._idle_style = Config.get("IslandIdle", "Auto").capitalize()
         self._listen_style = "Orb" if Config.get("IslandListenStyle", "Bar").lower() == "orb" else "Bar"
+        self._stream_fs_only = Config.flag("IslandStreamFullscreenOnly", False)
         try:
             self._scale = max(MIN_SCALE, min(MAX_SCALE, int(Config.get("IslandSize", "100")) / 100.0))
         except ValueError:
@@ -153,10 +201,17 @@ class DynamicIsland(QWidget):
         self.update()
 
     def _top(self):
-        return 0 if self._shape == "Notch" else TOP_PILL
+        return 0 if self._shape in ("Notch", "Taskbar") else TOP_PILL
 
     def _bottom_anchored(self):
-        return self._shape == "Taskbar"
+        """The Taskbar island stands on the taskbar and grows upward - except while it is the StreamSync bar (a bar that hangs from the top of
+        the display, like on the Pill and the Notch) and its controls."""
+        return self._shape == "Taskbar" and self.mode not in ("stream", "streamopts")
+
+    def _eff_shape(self):
+        """The outline family to draw: the Taskbar island borrows the Notch outline while it hangs from the top (listening, chat ... are fine on the
+        taskbar, but the StreamSync controls hang from the top edge)."""
+        return "Notch" if (self._shape == "Taskbar" and not self._bottom_anchored()) else self._shape
 
     def _screen(self):
         pref = Config.get("IslandDisplay", "cursor").lower()
@@ -167,14 +222,96 @@ class DynamicIsland(QWidget):
             return screens[int(pref) - 1]
         return QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
 
+    def _native_monitor(self):
+        """The target display as Windows describes it (physical pixels), or None off Windows."""
+        if sys.platform != "win32":
+            return None
+        try:
+            from Backend import WindowControl as WC
+            mons = WC.list_monitors()
+            cur = WC.cursor_monitor()
+            cursor = (cur.x + cur.w // 2, cur.y + cur.h // 2) if cur else None
+            return pick_monitor(mons, Config.get("IslandDisplay", "cursor"), cursor)
+        except Exception:
+            return None
+
     def _place(self):
+        """Put the window where the island belongs. Qt is only asked for a first guess: on mixed-DPI setups its logical coordinates for the
+        taskbar edge were off by hundreds of pixels (the island floated above the taskbar), so on Windows the exact spot is set in physical pixels
+        and then checked (see _place_native / _verify_place)."""
         scr = self._screen()
         g = scr.geometry()
-        if self._bottom_anchored():                       # Taskbar shape: the window's bottom edge is the top of the taskbar (the usable area ends there)
+        self._placed = self._bottom_anchored()
+        if self._bottom_anchored():
             a = scr.availableGeometry()
-            self.move(g.center().x() - WIN_W // 2, a.bottom() + 1 - WIN_H)
+            self.move(g.center().x() - WIN_W // 2, a.bottom() + 1 - WIN_H + TASKBAR_OVERLAP)
         else:
             self.move(g.center().x() - WIN_W // 2, g.top())
+        self._place_native()
+
+    def _place_native(self, mon=None):
+        if sys.platform != "win32":
+            return False
+        try:
+            from Backend import WindowControl as WC
+            hwnd = int(self.winId())
+            mon = mon or self._native_monitor()
+            if mon is None:
+                return False
+            for _ in range(2):                              # a move onto a display with another scale changes the window's size: place again
+                rect = WC.window_rect(hwnd)
+                if rect is None:
+                    return False
+                x, y = window_origin(self._bottom_anchored(), mon, rect[2] - rect[0], rect[3] - rect[1])
+                if (rect[0], rect[1]) == (x, y):
+                    break
+                WC.move_window(hwnd, x, y, topmost=Config.flag("IslandOverFullscreen", True))
+            return True
+        except Exception:
+            return False
+
+    def _replace(self):
+        if self.isVisible():
+            self._place()
+
+    def _follow_now(self):
+        """'cursor' display mode: when Jarvis is woken or opened, the island comes to the display the pointer is on (nothing else moves it quickly)."""
+        if sys.platform == "win32" and Config.get("IslandDisplay", "cursor").lower() == "cursor" and self.isVisible():
+            self._place_native()
+
+    def _verify_place(self):
+        """Every few seconds: is the window still where it should be (a display was plugged in, the taskbar moved or resized, Windows nudged it)?
+        In 'cursor' mode a long stay of the pointer on another display brings the island along (never while it is being used)."""
+        if sys.platform != "win32":
+            return
+        try:
+            from Backend import WindowControl as WC
+            mon = self._native_monitor()
+            if mon is None:
+                return
+            pref = Config.get("IslandDisplay", "cursor").lower()
+            here = WC.monitor_for_rect(*(WC.window_rect(int(self.winId())) or (0, 0, 0, 0)))
+            if pref == "cursor" and here is not None and mon.index != here.index:
+                idle = self.mode in ("idle", "stream") and not self._hover
+                self._off_ticks = self._off_ticks + 1 if idle else 0
+                if self._off_ticks < 3:                     # ~6 s on the other display
+                    mon = here
+                else:
+                    self._off_ticks = 0
+                    self._place_native(mon)
+                    self._stream_sync()
+                    return
+            else:
+                self._off_ticks = 0
+            hwnd = int(self.winId())
+            rect = WC.window_rect(hwnd)
+            if rect is None:
+                return
+            x, y = window_origin(self._bottom_anchored(), mon, rect[2] - rect[0], rect[3] - rect[1])
+            if abs(rect[0] - x) > 1 or abs(rect[1] - y) > 1:
+                self._place_native(mon)
+        except Exception:
+            pass
 
     def _pal(self):
         return theme.island_pal()
@@ -188,8 +325,11 @@ class DynamicIsland(QWidget):
         return col(self.accent_key, pal=self._pal())
 
     def _keep_on_top(self):
-        """Stay above full-screen apps and the taskbar: re-assert 'topmost' without taking focus."""
-        if sys.platform != "win32" or not self.isVisible() or not Config.flag("IslandOverFullscreen", True):
+        """Stay above full-screen apps and the taskbar: re-assert 'topmost' without taking focus, and keep the island exactly on its spot."""
+        if sys.platform != "win32" or not self.isVisible():
+            return
+        self._verify_place()
+        if not Config.flag("IslandOverFullscreen", True):
             return
         try:
             import ctypes
@@ -200,10 +340,44 @@ class DynamicIsland(QWidget):
     # ------------------------------------------------------------------ shapes
     def _idle_size(self):
         kind = self._shape.lower()
-        if self._gen_jobs:
-            w, h = islandshapes.idle_size(kind, True, self._scale)
-            return max(w, round(150 * self._scale)), h
+        if self._gen_active():
+            return islandshapes.gen_size(kind, self._scale)
         return islandshapes.idle_size(kind, self._wave_on(), self._scale)
+
+    # ------------------------------------------------------------------ pictures being made ("Creating image…")
+    def _gen_active(self):
+        """Is a picture really being made right now? Asks the jobs themselves (at most twice a second) instead of trusting that every 'done' event
+        arrived: a finished, failed or long-forgotten job is dropped, so the label can never stay behind after the picture was delivered."""
+        if not self._gen_jobs:
+            return False
+        now = time.time()
+        if now - self._gen_chk < 0.5:
+            return True
+        self._gen_chk = now
+        try:
+            from Backend import ImageGeneration as IG
+        except Exception:
+            IG = None
+        for job, t0 in list(self._gen_jobs.items()):
+            j = None
+            try:
+                j = IG.job(job) if IG else None
+            except Exception:
+                pass
+            if now - t0 > GEN_STALE_S or (j is not None and j.status in ("done", "error")):
+                self._gen_jobs.pop(job, None)
+        return bool(self._gen_jobs)
+
+    def _gen_watch_tick(self):
+        """Once a second while pictures are in the works: when the last one is gone, the idle island returns to normal by itself."""
+        if self._gen_active():
+            return
+        self._gen_watch.stop()
+        if self.mode == "idle":
+            self.show_idle()
+        else:
+            self._sync_beat()
+            self.update()
 
     def _playing(self):
         return bool(self._track and getattr(self._track, "playing", False))
@@ -218,7 +392,8 @@ class DynamicIsland(QWidget):
         return self._playing()
 
     def _shape_path(self, r: QRectF) -> QPainterPath:
-        return island_shape_path(r, self._shape, self._idle_size()[1])
+        full = self._morph_h if self.mode != "idle" else 0.0
+        return island_shape_path(r, self._eff_shape(), self._idle_size()[1], full, self._gen_blend if self.mode == "idle" else 0.0)
 
     # ------------------------------------------------------------------ painting
     def paintEvent(self, _):
@@ -249,16 +424,24 @@ class DynamicIsland(QWidget):
         if self._shape == "Pill" or self.mode != "idle":
             p.setPen(QPen(QColor(c.red(), c.green(), c.blue(), (110 if light else 85) if self.mode != "idle" else 60), 1.0)); p.setBrush(Qt.NoBrush)
             p.drawPath(path)
+        if self._listen is not None and self.mode in ("listening", "thinking"):
+            self._paint_aurora(p, path, r)
         if self.mode == "idle":
             self._paint_idle(p, r, path, c)
+
+    def _paint_aurora(self, p, path, r):
+        pal = self._pal()
+        paint_rim(p, path, r.center(), self._accent_for(self.mode), QColor(pal["accent2"]), self._phase, self._glow, self.mode == "thinking")
 
     # -------------------------------------------------------------------------- idle contents
     def _paint_idle(self, p, r, path, c):
         shape = self._shape
         k = self._scale
-        if self._wave_on() and not self._gen_jobs:
+        if self._gen_active():
+            self._paint_gen(p, r, path, c)
+        elif self._wave_on():
             self._paint_wave(p, r, path, c, shape)
-        elif not self._gen_jobs:
+        else:
             frac = {"Pill": 0.5, "Notch": 0.40, "Taskbar": 0.56}[shape]
             cx, cy = r.center().x(), r.top() + r.height() * frac
             p.setPen(Qt.NoPen)
@@ -266,6 +449,30 @@ class DynamicIsland(QWidget):
             p.drawEllipse(QRectF(cx - 5.6 * k, cy - 5.6 * k, 11.2 * k, 11.2 * k))
             p.setBrush(c)
             p.drawEllipse(QRectF(cx - 3.4 * k, cy - 3.4 * k, 6.8 * k, 6.8 * k))
+
+    def _paint_gen(self, p, r, path, c):
+        """"Creating image…": a little dot matrix and the label, painted straight onto the island - nothing to clean up afterwards."""
+        k = self._scale
+        shape = self._shape
+        cy = r.top() + r.height() * 0.5
+        step = 4.4 * k
+        x0 = r.left() + r.width() * 0.07 + 9 * k
+        p.save()
+        p.setClipPath(path)
+        p.setPen(Qt.NoPen)
+        for i in range(3):
+            for j in range(3):
+                v = max(0.0, math.sin(self._phase * 5.0 - (i + j) * 0.95))
+                p.setBrush(QColor(c.red(), c.green(), c.blue(), int(60 + 195 * v)))
+                rad = (1.15 + 0.55 * v) * k
+                p.drawEllipse(QPointF(x0 + i * step, cy + (j - 1) * step), rad, rad)
+        f = theme.font(8.5)
+        p.setFont(f)
+        tx = x0 + 2 * step + 12 * k
+        box = QRectF(tx, cy - r.height() * 0.4, max(10.0, r.right() - tx - r.width() * 0.06), r.height() * 0.8)
+        p.setPen(QColor(self._pal()["muted"]))
+        p.drawText(box, Qt.AlignVCenter | Qt.AlignLeft, p.fontMetrics().elidedText("Creating image…", Qt.ElideRight, int(box.width())))
+        p.restore()
 
     def _paint_wave(self, p, r, path, c, shape):
         """Thin separated bars, tallest in the middle and tapering to the sides (the design's waveform) - not a solid block. In the Notch they
@@ -333,39 +540,69 @@ class DynamicIsland(QWidget):
         p.restore()
 
     def _beat_tick(self):
-        if not self._beat_wanted():
+        if not self._anim_wanted():
             self._sync_beat()
             return
         now = time.perf_counter()
         dt_ = min(0.08, now - self._beat_t)
-        self._beat.step(dt_, self._playing())
-        self._marq += dt_ * 28.0                           # StreamSync title marquee speed (px / s)
+        if self._meter_wanted():
+            self._beat.step(dt_, self._playing())
+            self._marq += dt_ * 28.0                       # StreamSync title marquee speed (px / s)
+        self._phase += dt_
+        self._glow = max(0.0, self._glow - dt_ * 1.6)
+        goal = self._gen_goal()
+        if self._gen_blend != goal:
+            self._gen_blend = max(0.0, min(1.0, self._gen_blend + (dt_ / 0.28 if goal > self._gen_blend else -dt_ / 0.28)))
+            if abs(self._gen_blend - goal) < 0.02:
+                self._gen_blend = goal
         self._beat_t = now
         self.update()
 
-    def _beat_wanted(self):
-        """The idle wave animates while music plays (and until the bars have settled afterwards)."""
+    def _meter_wanted(self):
+        """The loudness meter runs while the idle wave dances (and until the bars have settled afterwards) and while the StreamSync bar is up."""
+        if not self.isVisible():
+            return False
         if self.mode == "stream":
-            return self.isVisible()
-        return (self.mode == "idle" and self._wave_on() and self.isVisible() and not self._gen_jobs
+            return True
+        return (self.mode == "idle" and self._wave_on() and not self._gen_active()
                 and (self._playing() or max(self._beat.v) > 0.02))
 
+    def _gen_goal(self):
+        return 1.0 if (self.mode == "idle" and self._shape in ("Notch", "Taskbar") and self._gen_active()) else 0.0
+
+    def _anim_wanted(self):
+        """Everything that needs the 30 fps timer: the meter, the 'Creating image' dots and the aurora rim around the listening bar."""
+        if not self.isVisible():
+            return False
+        if self._meter_wanted():
+            return True
+        if self.mode == "idle" and self._gen_active():
+            return True
+        if self._gen_blend != self._gen_goal():
+            return True
+        return self.mode in ("listening", "thinking") and self._listen is not None
+
+    def _beat_wanted(self):                                # (kept for older callers)
+        return self._meter_wanted()
+
     def _sync_beat(self):
-        """Run the loudness meter and the 30 fps timer only while the idle island is actually dancing."""
+        """Run the loudness meter and the 30 fps timer only while the island is actually moving."""
         from Backend import NowPlaying
-        want = self._beat_wanted()
-        if want and not self._beat_timer.isActive():
-            if not getattr(self, "_meter_on", False):
-                NowPlaying.meter.acquire()
-                self._meter_on = True
+        meter, anim = self._meter_wanted(), self._anim_wanted()
+        if meter and not getattr(self, "_meter_on", False):
+            NowPlaying.meter.acquire()
+            self._meter_on = True
+        elif not meter and getattr(self, "_meter_on", False):
+            NowPlaying.meter.release()
+            self._meter_on = False
+        if anim and not self._beat_timer.isActive():
             self._beat_t = time.perf_counter()
             self._beat_timer.start()
-        elif not want and self._beat_timer.isActive():
+        elif not anim and self._beat_timer.isActive():
             self._beat_timer.stop()
-            if getattr(self, "_meter_on", False):
-                NowPlaying.meter.release()
-                self._meter_on = False
             self.update()
+        if self._gen_jobs and not self._gen_watch.isActive():
+            self._gen_watch.start()
 
     # ------------------------------------------------------------------ show / hide machinery
     def _target_rect(self, w, h):
@@ -386,6 +623,7 @@ class DynamicIsland(QWidget):
         if overshoot:
             curve.setOvershoot(0.9)
         self._morph.setEasingCurve(curve)
+        self._morph_h = h
         self._morph.setStartValue(self._pill)
         self._morph.setEndValue(self._target_rect(w, h))
         if then:
@@ -400,6 +638,17 @@ class DynamicIsland(QWidget):
             except RuntimeError:                                  # the widget it was for is already gone
                 pass
 
+    def _sync_anchor(self):
+        """The Taskbar island stands on the taskbar - except as the StreamSync bar, which hangs from the top of the display. Switching between the
+        two moves the window; the island is re-seated at once at its small idle size (it then grows from there)."""
+        if self._placed is None or self._placed == self._bottom_anchored():
+            return
+        self._morph.stop()
+        self._place()
+        iw, ih = self._idle_size()
+        self._pill = self._target_rect(iw, ih)
+        self._set_pill(self._pill)
+
     def _ensure_visible(self):
         if not self.isVisible():
             self._place()
@@ -408,23 +657,16 @@ class DynamicIsland(QWidget):
             self._set_pill(self._pill)
             self.setWindowOpacity(0.0)
             self.show()
+            self._place_native()                              # the window exists now: set its exact physical position
+            QTimer.singleShot(0, self._place_native)
             self._fade.stop(); self._fade.setStartValue(0.0); self._fade.setEndValue(1.0); self._fade.start()
-        elif self._fade.endValue() == 0.0 and self._fade.state() == QPropertyAnimation.Running:
-            self._fade.stop(); self._fade.setStartValue(self.windowOpacity()); self._fade.setEndValue(1.0); self._fade.start()
+        else:
+            self._sync_anchor()
+            if self._fade.endValue() == 0.0 and self._fade.state() == QPropertyAnimation.Running:
+                self._fade.stop(); self._fade.setStartValue(self.windowOpacity()); self._fade.setEndValue(1.0); self._fade.start()
         self.raise_()
 
-    def _clear_gen_pill(self):
-        for name in ("_gen_dots", "_gen_label"):
-            w = getattr(self, name, None)
-            if w is not None:
-                try:
-                    w.hide(); w.deleteLater()
-                except RuntimeError:
-                    pass
-                setattr(self, name, None)
-
     def _clear_content(self):
-        self._clear_gen_pill()
         if self._content is not None:
             self._content.hide(); self._content.deleteLater(); self._content = None
         self._wave = None
@@ -432,6 +674,10 @@ class DynamicIsland(QWidget):
         self._chat = None
         self._edit = None
         self._think_label = None
+        self._listen = None
+        self._glow = 0.0
+        if self.mode != "idle":
+            self._gen_blend = 0.0                             # (idle -> idle keeps it: the flat bar eases back into the bowl by itself)
         self._bare = False
         self._chat_poll.stop()
 
@@ -496,16 +742,33 @@ class DynamicIsland(QWidget):
 
     # ------------------------------------------------------------------ StreamSync mode
     def _display_index(self):
-        """Which display (1-based, left to right: the numbering window control uses) the island is on."""
+        """Which display (1-based, left to right: the numbering window control uses) the island is on - or, when it is hidden, would appear on."""
+        if sys.platform == "win32":
+            try:
+                from Backend import WindowControl as WC
+                rect = WC.window_rect(int(self.winId())) if self.isVisible() else None
+                if rect:                                     # the island itself, in physical pixels (no Qt scaling in the way)
+                    x = (rect[0] + rect[2]) // 2
+                    y = rect[3] - 4 if self._bottom_anchored() else rect[1] + 4
+                    m = WC.monitor_for_rect(x, y, x, y)
+                else:
+                    m = self._native_monitor()
+                if m is not None:
+                    return m.index
+            except Exception:
+                pass
         screens = sorted(QGuiApplication.screens(), key=lambda s: (s.geometry().x(), s.geometry().y()))
         scr = QGuiApplication.screenAt(self.geometry().center()) if self.isVisible() else self._screen()
         scr = scr or self._screen()
         return (screens.index(scr) + 1) if scr in screens else 1
 
     def _stream_wanted(self):
-        """A video is playing on THE SAME display as the island (Pill / Notch). On another display the island stays in its normal idle state."""
+        """A video is playing on THE SAME display as the island - for every shape (Pill, Notch and Taskbar). On another display the island stays in
+        its normal idle state. With 'only full-screen' on, a video in a normal window does not count."""
         v = getattr(self._track, "video", None)
-        if not (Config.flag("IslandStreamSync", True) and self.enabled and v and self._playing()) or self._shape == "Taskbar":
+        if not (Config.flag("IslandStreamSync", True) and self.enabled and v and self._playing()):
+            return False
+        if self._stream_fs_only and not getattr(v, "fullscreen", False):
             return False
         return v.display == self._display_index() and v.hwnd not in self._stream_hidden
 
@@ -532,6 +795,7 @@ class DynamicIsland(QWidget):
         self._thens.clear()
         self._clear_content()
         self._ensure_visible()
+        self._follow_now()
         w, h = islandshapes.stream_size(self._scale)
         self._morph_to(w, h, duration=340, overshoot=False)
         QTimer.singleShot(0, self._sync_beat)
@@ -597,7 +861,6 @@ class DynamicIsland(QWidget):
         self._ensure_visible()
         iw, ih = self._idle_size()
         self._morph_to(iw, ih, duration=300, overshoot=False)
-        self._layout_gen_pill()
         QTimer.singleShot(0, self._sync_beat)
 
     def collapse(self):
@@ -687,51 +950,80 @@ class DynamicIsland(QWidget):
         content.show()
         self.update()
 
+    def _listen_bar(self, c, state, text, w):
+        lay = QHBoxLayout(c)
+        lay.setContentsMargins(0, 0, 0, 0)
+        bar = ListenBar(self._pal(), w, 52, state=state, text=text, accent=self._accent_for(state))
+        lay.addWidget(bar)
+        self._listen = bar
+        return lay
+
+    def _accent_for(self, state):
+        custom = Config.get("IslandAccent", "").strip()
+        if custom:
+            q = QColor(custom if custom.startswith("#") else "#" + custom)
+            if q.isValid():
+                return q
+        return QColor(self._pal()["accent2" if state == "thinking" else "accent"])
+
     def show_listening(self):
+        self._follow_now()
         if self._listen_style == "Orb":
             self._present_orb("listening")
             return
-
-        def build(c):
-            lay = self._row(c)
-            lay.addWidget(self._orb("listening"))
-            t = QLabel("Listening…"); t.setFont(theme.font(11.5, True)); t.setStyleSheet(f"color:{self._pal()['text']};")
-            lay.addWidget(t, 1)
-            lay.addWidget(self._ribbon("listening"))
-            return lay
-        self._present("listening", "accent", build, 360, lambda c, l: 60)
+        self._present("listening", "accent", lambda c: self._listen_bar(c, "listening", "Listening", 324), 360, lambda c, l: 60)
+        self._sync_beat()
 
     def show_thinking(self, text="Thinking…"):
+        self._follow_now()
         if self._listen_style == "Orb":
             self._present_orb("thinking", text)
             return
 
         def build(c):
-            lay = self._row(c)
-            lay.addWidget(self._orb("thinking"))
-            t = QLabel(text if len(text) < 38 else text[:36] + "…"); t.setFont(theme.font(11, False)); t.setStyleSheet(f"color:{self._pal()['muted']};")
-            self._think_label = t
-            lay.addWidget(t, 1)
-            lay.addWidget(self._ribbon("thinking", 84, 30))
+            lay = self._listen_bar(c, "thinking", text, 344)
+            self._think_label = self._listen
             return lay
         self._present("thinking", "accent2", build, 380, lambda c, l: 60, duration=360)
+        self._sync_beat()
 
     # ------------------------------------------------------------------ the chat
+    # A chat SESSION: keep chatting within IslandChatSession minutes (default 5) and the island reopens the whole conversation as a scrolling
+    # chat. After a longer break the next tap gives a fresh, small input bar - the old conversation is dropped.
+    def _session_secs(self):
+        try:
+            minutes = float(Config.get("IslandChatSession", str(CHAT_SESSION_DEFAULT)))
+        except ValueError:
+            minutes = float(CHAT_SESSION_DEFAULT)
+        return max(0.0, min(120.0, minutes)) * 60.0
+
+    def _session_live(self):
+        secs = self._session_secs()
+        return bool(self._hist) and secs > 0 and (time.time() - self._hist_t) < secs
+
     def _hist_add(self, role, text, card=None):
         import datetime as dt
         if card and card.get("type") in HIST_SKIP:
             card = None
+        if self._hist and not self._session_live():
+            self._hist = []                                   # the last conversation is too old: this message starts a new session
+            self._compact_pref = False
         self._hist.append((role, text, dt.datetime.now().isoformat(timespec="seconds"), card))
         self._hist = self._hist[-60:]
         self._hist_t = time.time()
 
     def show_chat(self, focus=True):
-        """Tap on the pill / hotkey: a one-line input; the panel grows as the conversation does."""
+        """Tap on the pill / hotkey. Within a live session: the conversation (scrolling). After a longer break: just a small input bar."""
         if not self.enabled:
             return
+        self._follow_now()
         pal = self._pal()
-        hist = self._hist[-14:] if (self._hist and time.time() - self._hist_t < CHAT_STALE_S) else []
-        panel = ChatPanel(pal, CHAT_W - 36, history=hist)
+        live = self._session_live()
+        if not live:
+            self._hist = []
+            self._compact_pref = False
+        hist = self._hist[-14:] if live else []
+        panel = ChatPanel(pal, CHAT_W - 36, history=hist, compact=bool(hist) and self._compact_pref)
         panel.submitted.connect(self._chat_submit)
         panel.micClicked.connect(self.micRequested.emit)
         panel.openAppClicked.connect(lambda: (self.openChatRequested.emit(), self.collapse()))
@@ -739,6 +1031,7 @@ class DynamicIsland(QWidget):
         panel.voiceToggled.connect(self._voice_toggled)
         panel.activity.connect(self._chat_activity)
         panel.sizeChanged.connect(self._chat_resized)
+        panel.compactChanged.connect(self._compact_changed)
         self._last_activity = time.time()
         h = panel.desired_height() + 8
         self._present_widget("chat", "accent", panel, CHAT_W, h, duration=360, then=lambda: (self._focus_input() if focus else None))
@@ -748,6 +1041,10 @@ class DynamicIsland(QWidget):
         self._chat_poll.start()
         if self.engine.state in ("thinking",):
             panel.set_busy(True, self._think_text or "Thinking…")
+
+    def _compact_changed(self, compact):
+        self._compact_pref = bool(compact)
+        self._chat_activity()
 
     def _chat_resized(self):
         if self.mode != "chat" or self._chat is None:
@@ -776,6 +1073,10 @@ class DynamicIsland(QWidget):
             secs = float(Config.get("IslandChatCollapse", "4"))
         except ValueError:
             secs = 4.0
+        if self._chat.has_messages() and not self._chat.is_compact():
+            session = self._session_secs()                    # a conversation is on screen: it stays for the whole session, not for a few seconds
+            if session > 0:
+                secs = session
         if secs <= 0:
             return
         busy = self.engine.state in ("thinking", "speaking", "listening") or self._chat._busy
@@ -941,35 +1242,21 @@ class DynamicIsland(QWidget):
         self._present("notify", "warn", build, 440, lambda c, l: (l.heightForWidth(c.width()) if l.hasHeightForWidth() else l.sizeHint().height()) + 24)
         self._dismiss.start(60000)
 
-    # ------------------------------------------------------------------ generating pill (idle island while a picture is being made)
-    def _layout_gen_pill(self):
-        self._clear_gen_pill()
-        if self.mode != "idle" or not self._gen_jobs:
-            return
-        from .dotmatrix import DotMatrix
-        iw, ih = self._idle_size()
-        r = self._target_rect(iw, ih)
-        side = ih - 6
-        d = DotMatrix(n=5, pal=self._pal(), color=self._accent(), parent=self, caption=False, speed=1.6, rounded=False)
-        d.setFixedSize(side, side)
-        d.move(int(r.left() + 8), int(r.top() + 3))
-        d.show()
-        self._gen_dots = d
-        lab = QLabel("Creating image…", self)
-        lab.setFont(theme.font(8.5)); lab.setStyleSheet(f"color:{self._pal()['muted']}; background: transparent;")
-        lab.move(int(r.left() + 12 + side), int(r.top() + (ih - lab.sizeHint().height()) / 2))
-        lab.show()
-        self._gen_label = lab
-
+    # ------------------------------------------------------------------ pictures being made
     def _on_image_event(self, ev):
         t, job = ev.get("type"), ev.get("job")
         if t == "image_start":
-            self._gen_jobs.add(job)
+            self._gen_jobs[job] = time.time()
+            self._gen_chk = 0.0
+            self._gen_watch.start()
             if self.mode == "idle":
                 self.show_idle()
             return
         if t in ("image_done", "image_error"):
-            self._gen_jobs.discard(job)
+            self._gen_jobs.pop(job, None)
+            self._gen_chk = 0.0
+            if self.mode == "idle":
+                QTimer.singleShot(0, self._gen_watch_tick)       # hand the idle island back at once, whatever happens next
             if self.mode == "chat":
                 return                                         # the chat bubble's own card shows the reveal
             if self.mode == "result" and self._result_job == job:
@@ -1053,6 +1340,9 @@ class DynamicIsland(QWidget):
         if self.mode == "listening":
             for g in self._glass:
                 g.set_level(v)
+            if self._listen is not None:
+                self._listen.set_level(v)
+                self._glow = max(self._glow, min(1.0, float(v) * 1.8))
 
     def _on_user(self, text, source):
         if source == "island":
@@ -1191,11 +1481,11 @@ class DynamicIsland(QWidget):
             super().keyPressEvent(e)
 
 
-def island_shape_path(r: QRectF, shape: str, idle_h: float) -> QPainterPath:
+def island_shape_path(r: QRectF, shape: str, idle_h: float, full_h: float = 0.0, t_min: float = 0.0) -> QPainterPath:
     """The island's outline (also used by the Customize preview). Pill: a rounded rectangle. Notch / Taskbar: the supplied SVG designs, morphing
     smoothly into a full panel as the island grows (see islandshapes.py)."""
     if shape in ("Notch", "Taskbar"):
-        return islandshapes.outline(r, shape.lower(), idle_h)
+        return islandshapes.outline(r, shape.lower(), idle_h, full_h, t_min)
     path = QPainterPath()
     path.addRoundedRect(r, min(r.height() / 2, 30), min(r.height() / 2, 30))
     return path

@@ -45,6 +45,16 @@ if sys.platform == "win32":
     except Exception:
         log.exception("Could not preload ONNX Runtime; wake-word detection will use its fallback")
 
+if sys.platform == "win32":
+    # One safe home for COM: a single long-lived COM thread in the multithreaded apartment, and a finaliser for comtypes interface pointers
+    # that never releases one from a foreign thread. This is what ends the "Windows fatal exception: access violation ... comtypes Release"
+    # crashes in Data/Logs/crash.log (see Backend/ComSafe.py). Done on the main thread, before Qt, so comtypes initialises COM here only.
+    try:
+        from Backend import ComSafe
+        ComSafe.install()
+    except Exception:
+        log.exception("Could not install the COM safety layer")
+
 from PyQt5.QtCore import QObject, Qt, QTimer
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QAction, QApplication, QMenu, QMessageBox, QSystemTrayIcon

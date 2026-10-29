@@ -289,7 +289,7 @@ class _Stage(QWidget):
         cx, W, H = self.width() / 2, self.width(), self.height()
         if shape == "Taskbar":                                            # a slice of taskbar the island stands on
             p.setBrush(QColor(38, 44, 58, 235)); p.drawRoundedRect(QRectF(8, H - 34, W - 16, 28), 8, 8)
-        stream = self.kind == "Video" and shape != "Taskbar"
+        stream = self.kind == "Video"                                      # StreamSync for every shape (on the Taskbar island it hangs from the top)
         wave = (self.kind == "Music") or (self.kind == "Idle" and Config.get("IslandIdle", "Auto") == "Wave")
         if self.kind == "Listening" and Config.get("IslandListenStyle", "Bar") != "Bar":
             return
@@ -338,12 +338,70 @@ class _Stage(QWidget):
             p.setBrush(accent); p.drawEllipse(QPointF(cx, cy), 5.2 * s * k / 1.5 * 1.1, 5.2 * s * k / 1.5 * 1.1)
 
 
+class _ListenStage(QWidget):
+    """The Listening bar on the island shape you picked: orb, "Listening…" and live voice bars, with the aurora around the edge."""
+
+    def __init__(self):
+        super().__init__()
+        from .listenbar import ListenBar
+        self.setFixedHeight(190)
+        self._pal = theme.island_pal()
+        acc = Config.get("IslandAccent", "").strip()
+        self.bar = ListenBar(self._pal, 324, 52, "listening", "Listening", accent=QColor(acc) if acc and QColor(acc).isValid() else None, parent=self)
+        self._t = time.perf_counter()
+        self._phase = 0.0
+        self._glow = 0.0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start(33)
+
+    def _tick(self):
+        if not self.isVisible():
+            return
+        now = time.perf_counter()
+        dt = min(0.08, now - self._t)
+        self._t = now
+        self._phase += dt
+        v = max(0.0, 0.5 + 0.45 * math.sin(self._phase * 2.3) * math.sin(self._phase * 0.7 + 1.0))      # a pretend voice
+        self.bar.set_level(v)
+        self._glow = max(self._glow * 0.9, v)
+        self.update()
+
+    def paintEvent(self, _):
+        from PyQt5.QtGui import QLinearGradient
+        from . import islandshapes as IS
+        from .island import island_shape_path
+        from .listenbar import paint_rim
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        g = QLinearGradient(0, 0, self.width(), self.height())
+        g.setColorAt(0, QColor("#7FB2E5") if not theme.dark else QColor("#243a5e")); g.setColorAt(1, QColor("#C7DDF4") if not theme.dark else QColor("#101a2c"))
+        p.setPen(Qt.NoPen); p.setBrush(g); p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 14, 14)
+        shape = {"notch": "Notch", "taskbar": "Taskbar"}.get(Config.get("IslandShape", "Pill").lower(), "Pill")
+        W, H = self.width(), self.height()
+        cx = W / 2
+        if shape == "Taskbar":
+            p.setBrush(QColor(38, 44, 58, 235)); p.drawRoundedRect(QRectF(8, H - 34, W - 16, 28), 8, 8)
+            r = QRectF(cx - 180, H - 34 - 60 + TASKBAR_PREVIEW_SINK, 360, 60)
+        else:
+            r = QRectF(cx - 180, 0 if shape == "Notch" else 14, 360, 60)
+        idle_h = IS.idle_size(shape.lower(), False, 1.0)[1]
+        path = island_shape_path(r, shape, idle_h, 60)
+        p.setPen(Qt.NoPen); p.setBrush(QColor(self._pal["bg"])); p.drawPath(path)
+        a1 = self.bar.accent
+        paint_rim(p, path, r.center(), a1, QColor(self._pal["accent2"]), self._phase, self._glow)
+        self.bar.move(int(r.left() + 18), int(r.top() + 4))
+
+
+TASKBAR_PREVIEW_SINK = 2
+
+
 class IslandDesigner(Card):
     changed = pyqtSignal()
 
     def __init__(self):
         super().__init__("Dynamic Island", "maximize")
-        intro = _muted("Design how the island looks and behaves. Tap the pill to chat; it folds back by itself when you stop. "
+        intro = _muted("Design how the island looks and behaves. Tap the pill to chat; a quick chat folds back by itself, a longer one stays for the session. "
                        "Changes apply instantly, even to the island on your screen.")
         self.body.addWidget(intro)
 
@@ -404,8 +462,16 @@ class IslandDesigner(Card):
             cs = 4
         self.collapse = _Slider(0, 15, cs, " s")
         self.collapse.changed.connect(lambda v: self._save("IslandChatCollapse", str(v)))
-        self.body.addWidget(_row("Fold chat back after", "Seconds of inactivity (never while you type or Jarvis is busy). 0 = stay open until you close it.", self.collapse))
-        self.stream = sw("IslandStreamSync", True, "StreamSync for videos", "When a video plays on the same display as the island, it becomes a slim bar; tap it for controls. A video on another display changes nothing, and waking Jarvis always shows the listening look.")
+        self.body.addWidget(_row("Fold the input bar after", "A small input bar (no conversation) folds back after this many seconds of inactivity - never while you type or Jarvis is busy. 0 = stay open until you close it.", self.collapse))
+        try:
+            ses = int(float(Config.get("IslandChatSession", "5")))
+        except ValueError:
+            ses = 5
+        self.session = _Slider(0, 30, ses, " min")
+        self.session.changed.connect(lambda v: self._save("IslandChatSession", str(v)))
+        self.body.addWidget(_row("Chat session", "Keep chatting within this time and the island opens the whole scrolling conversation - and keeps it open until you have been idle that long. After a longer break you get a fresh, small input bar. 0 = always the small bar.", self.session))
+        self.stream = sw("IslandStreamSync", True, "StreamSync for videos", "When a video plays on the same display as the island (any shape), it becomes a slim bar; tap it for controls. A video on another display changes nothing, and waking Jarvis always shows the listening look.")
+        self.stream_fs = sw("IslandStreamFullscreenOnly", False, "…only for full-screen videos", "StreamSync only when the video fills the display; a video in a normal window leaves the island alone.")
         self.hover = sw("IslandMusicHover", True, "Hover opens the music player", "Rest the pointer on the idle island while music plays to see the player.")
         self.ask = sw("IslandWidgetsOnAsk", True, "Answers as widgets", "Weather, reminders, system and music answers appear as the designed widgets.")
         self.over = sw("IslandOverFullscreen", True, "Stay above full-screen apps", "Keeps the island visible over games and videos.")
@@ -487,20 +553,8 @@ class IslandDesigner(Card):
         self._ensure_demo()
 
     def _listening_bar(self, lay):
-        from .glass import GlassOrb
-        pal = theme.island_pal()
-        host = QWidget(); host.setStyleSheet("background: transparent;")
-        hl = QHBoxLayout(host); hl.setAlignment(Qt.AlignCenter)
-        bar = QWidget(); bar.setFixedSize(380, 62); bar.setStyleSheet(f"background:{pal['bg']}; border-radius:31px;")
-        bl = QHBoxLayout(bar); bl.setContentsMargins(14, 8, 14, 8); bl.setSpacing(12)
-        o = GlassOrb(pal=pal, interactive=False); o.setMinimumSize(0, 0); o.setFixedSize(46, 46); o.set_state("listening")
-        t = QLabel("Listening…"); t.setFont(theme.font(11.5, True)); t.setStyleSheet(f"color:{pal['text']}; background:transparent;")
-        r = GlassOrb(ribbon=True, pal=pal, interactive=False); r.setFixedSize(120, 34); r.set_state("listening")
-        bl.addWidget(o); bl.addWidget(t, 1); bl.addWidget(r)
-        hl.addWidget(bar)
-        lay.addWidget(host)
-        self._demo = [o, r]
-        self._ensure_demo()
+        lay.addWidget(_ListenStage())
+        self._demo = []
 
     def _chat_mock(self, lay):
         from .islandchat import ChatPanel

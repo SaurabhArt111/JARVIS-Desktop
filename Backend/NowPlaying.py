@@ -66,7 +66,7 @@ class Track:
 _FRIENDLY = [("spotify", "Spotify"), ("applemusic", "Apple Music"), ("apple", "Apple Music"), ("zune", "Media Player"), ("zunemusic", "Media Player"),
              ("wmplayer", "Windows Media Player"), ("vlc", "VLC"), ("chrome", "Chrome"), ("msedge", "Edge"), ("edge", "Edge"), ("firefox", "Firefox"),
              ("brave", "Brave"), ("opera", "Opera"), ("vivaldi", "Vivaldi"), ("musicbee", "MusicBee"), ("foobar", "foobar2000"), ("tidal", "TIDAL"),
-             ("amazonmusic", "Amazon Music"), ("deezer", "Deezer"), ("itunes", "iTunes"), ("youtube", "YouTube Music"), ("potplayer", "PotPlayer"),
+             ("308046b0af4a39cb", "Firefox"), ("amazonmusic", "Amazon Music"), ("deezer", "Deezer"), ("itunes", "iTunes"), ("youtube", "YouTube Music"), ("potplayer", "PotPlayer"),
              ("mpc", "Media Player Classic"), ("groove", "Groove Music"), ("netflix", "Netflix"), ("primevideo", "Prime Video")]
 _BROWSERS = {"chrome", "msedge", "edge", "firefox", "brave", "opera", "vivaldi"}
 
@@ -290,12 +290,12 @@ def parse_window_title(process: str, title: str):
 
 def _window_track():
     from Backend import Media, WindowControl as WC
-    procs = Media.playing_processes()
+    procs = Media.playing_processes(max_age=2.5)         # the audio engine need not be asked every second
     if not procs:
         return Track(source="window")
     wins = WC.list_windows()
     for pr in procs:
-        for w in sorted([x for x in wins if x.process.lower() == pr], key=lambda x: (not x.focused, x.minimized)):
+        for w in sorted([x for x in wins if x.process.lower() == pr], key=lambda x: (not x.active, x.minimized)):
             got = parse_window_title(pr, w.title)
             if got:
                 return Track(title=got[0], artist=got[1], app=got[2], app_id=pr, status="playing", source="window")
@@ -423,36 +423,73 @@ def _is_fullscreen(rect, mon) -> bool:
     return l <= mon.x + 2 and t <= mon.y + 2 and r >= mon.x + mon.w - 2 and b >= mon.y + mon.h - 2
 
 
+_SHELL_PROCS = {"explorer", "searchhost", "shellexperiencehost", "startmenuexperiencehost", "textinputhost", "applicationframehost",
+                "systemsettings", "taskmgr", "lockapp", "widgets", "python", "pythonw", "jarvis"}
+
+
+def _same_app(w, track, base) -> bool:
+    proc = w.process.lower().replace(".exe", "")
+    if not proc:
+        return False
+    if base and (base in proc or proc in base):
+        return True
+    fr = friendly_app(w.process).lower()
+    return bool(fr) and fr in (track.app or "").lower()
+
+
 def video_state(track):
     """The video that is playing now and on which display, or None. Finds the player's window (a browser tab by its title, or the player's own
-    window), then asks which monitor it is on. Windows only."""
+    window), then asks which monitor it is on. Windows only.
+
+    Several windows of one browser are normal, so the candidates are ranked: the window whose title holds the video's title, a window that
+    FILLS a display, a window of a known video site, the focused one. Without a track Windows can describe (a player that does not talk to
+    the media session), a full-screen window of a process that is making sound counts as the video."""
     if not IS_WIN or track is None or not track.playing:
         return None
     try:
         from Backend import WindowControl as WC
         wins = WC.list_windows(include_minimized=False)
         mons = WC.list_monitors()
+        by_index = {m.index: m for m in mons}
         base = (track.app_id or "").lower().replace(".exe", "")
         want = (track.title or "")[:18].lower()
         cands = []
         for w in wins:
-            proc = w.process.lower().replace(".exe", "")
-            same_app = bool(base) and (base in proc or proc in base or friendly_app(w.process).lower() in (track.app or "").lower())
             titled = bool(want) and want in w.title.lower()
-            if same_app or titled:
-                cands.append(((2 if titled else 0) + (1 if w.focused else 0), w))        # a window whose title holds the video's title wins
+            if not (titled or _same_app(w, track, base)):
+                continue
+            mon = by_index.get(w.monitor)
+            full = bool(mon and _is_fullscreen(w.rect, mon))
+            score = (4 if titled else 0) + (3 if full else 0) + (2 if any(k in w.title.lower() for k in VIDEO_SITES) else 0) + (1 if w.active else 0)
+            cands.append((score, w, full))
+        if not cands:
+            cands = _fullscreen_sound_windows(wins, by_index)
         if not cands:
             return None
         cands.sort(key=lambda x: x[0], reverse=True)
-        w = cands[0][1]
-        mon = next((m for m in mons if m.index == w.monitor), None)
-        fs = bool(mon and _is_fullscreen(w.rect, mon))
-        if not classify_video(w.process, w.title, track.app, fs):
-            return None
-        return VideoState(track.title or w.title, track.app or friendly_app(w.process), w.monitor, fs, w.hwnd)
+        for _score, w, full in cands:                                   # the best candidate that really is a video
+            if classify_video(w.process, w.title, track.app, full):
+                return VideoState(track.title or w.title, track.app or friendly_app(w.process), w.monitor, full, w.hwnd)
+        return None
     except Exception:
         log.debug("video detection failed", exc_info=True)
         return None
+
+
+def _fullscreen_sound_windows(wins, by_index):
+    """Windows that fill a whole display while their process is making sound (players that do not register with the media session)."""
+    try:
+        from Backend import Media
+        sounding = {p.lower().replace(".exe", "") for p in Media.playing_processes(max_age=2.5)}
+    except Exception:
+        return []
+    out = []
+    for w in wins:
+        proc = w.process.lower().replace(".exe", "")
+        mon = by_index.get(w.monitor)
+        if proc and proc not in _SHELL_PROCS and proc in sounding and mon and _is_fullscreen(w.rect, mon):
+            out.append((3 + (1 if w.active else 0), w, True))
+    return out
 
 
 # ------------------------------------------------------------------------------------- loudness meter
@@ -481,20 +518,27 @@ class LevelMeter:
             if self._users == 0:
                 self._stop.set()
 
+    @staticmethod
+    def _open_meter():
+        """The speakers' IAudioMeterInformation. We hold exactly ONE reference to it (QueryInterface); the temporary device / activation
+        pointers are released as soon as this function returns, while the apartment is alive. (ctypes.cast() used to turn one reference
+        into two owners - the second Release was an access violation every time the meter stopped.)"""
+        from comtypes import CLSCTX_ALL
+        from pycaw.api.endpointvolume import IAudioMeterInformation
+        from pycaw.pycaw import AudioUtilities
+        dev = AudioUtilities.GetSpeakers()
+        raw = getattr(dev, "_dev", dev)
+        iface = raw.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None)
+        return iface.QueryInterface(IAudioMeterInformation)
+
     def _run(self):
         if not IS_WIN:
             return
+        meter = None
         try:
-            import ctypes
-            from Backend import SystemControl as SC
-            with SC._com():
-                from comtypes import CLSCTX_ALL
-                from pycaw.api.endpointvolume import IAudioMeterInformation
-                from pycaw.pycaw import AudioUtilities
-                dev = AudioUtilities.GetSpeakers()
-                raw = getattr(dev, "_dev", dev)
-                iface = raw.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None)
-                meter = ctypes.cast(iface, ctypes.POINTER(IAudioMeterInformation))
+            from Backend import ComSafe
+            with ComSafe.thread_scope():
+                meter = self._open_meter()
                 self.ok = True
                 while not self._stop.is_set():
                     try:
@@ -502,10 +546,11 @@ class LevelMeter:
                     except Exception:
                         self.value = 0.0
                     time.sleep(0.025)
-                del meter, iface
+                meter = None                                       # Release now, inside the apartment
         except Exception as e:
             log.info("level meter unavailable: %s", e)
         finally:
+            meter = None
             self.ok = False
             self.value = 0.0
 

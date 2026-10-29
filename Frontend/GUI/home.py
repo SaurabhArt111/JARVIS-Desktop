@@ -221,9 +221,7 @@ class HomePage(QWidget):
         self.live.setText(text if len(text) < 90 else text[:88] + "…")
 
     def _poll_gpu(self):
-        def work():
-            self._gpu = SystemControl.gpu_percent()
-        threading.Thread(target=work, daemon=True).start()
+        self._gpu = SystemControl.gpu_percent_cached()            # never blocks: one background poller owns the real reading
 
     def _update(self):
         n = datetime.datetime.now()

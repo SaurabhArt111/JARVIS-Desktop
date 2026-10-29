@@ -10,6 +10,7 @@ Everything degrades quietly: no pycaw / not Windows / no permission -> nothing i
 """
 import os
 import sys
+import threading
 import time
 
 from Backend.Config import log
@@ -26,42 +27,59 @@ def pretty(proc: str) -> str:
     return _PRETTY.get(base, base.title())
 
 
-def playing_processes():
-    """Names of processes (e.g. 'chrome.exe') that are producing sound right now."""
+_scan_cache = {"t": 0.0, "v": []}
+_scan_lock = threading.Lock()
+
+
+def _scan_sessions():
+    """Runs on the COM worker (Backend.ComSafe): which processes have an ACTIVE audio session that is really making sound."""
+    from pycaw.pycaw import AudioUtilities
+    try:
+        from pycaw.api.endpointvolume import IAudioMeterInformation
+    except Exception:
+        IAudioMeterInformation = None
+    out = set()
+    sessions = AudioUtilities.GetAllSessions()
+    try:
+        for s in sessions:
+            try:
+                proc = s.Process
+                if proc is None or s.ProcessId == os.getpid():
+                    continue
+                name = proc.name().lower()
+                if name in _OWN or s.State != 1:          # 1 = active stream
+                    continue
+                peak = 1.0
+                if IAudioMeterInformation is not None:
+                    try:
+                        peak = s._ctl.QueryInterface(IAudioMeterInformation).GetPeakValue()
+                    except Exception:
+                        peak = 1.0
+                if peak > 0.001:
+                    out.add(name)
+            except Exception:
+                continue
+    finally:
+        del sessions
+    return sorted(out)
+
+
+def playing_processes(max_age: float = 0.0):
+    """Names of processes (e.g. 'chrome.exe') that are producing sound right now. `max_age` > 0 accepts an answer that many seconds old
+    (the now-playing watcher asks every second; the audio engine does not need to be asked that often)."""
     if not IS_WIN:
         return []
-    out = set()
-    try:
-        from Backend import SystemControl as SC
-        with SC._com():
-            from pycaw.pycaw import AudioUtilities
-            try:
-                from pycaw.api.endpointvolume import IAudioMeterInformation
-            except Exception:
-                IAudioMeterInformation = None
-            sessions = AudioUtilities.GetAllSessions()
-            for s in sessions:
-                try:
-                    proc = s.Process
-                    if proc is None or s.ProcessId == os.getpid():
-                        continue
-                    name = proc.name().lower()
-                    if name in _OWN or s.State != 1:          # 1 = active stream
-                        continue
-                    peak = 1.0
-                    if IAudioMeterInformation is not None:
-                        try:
-                            peak = s._ctl.QueryInterface(IAudioMeterInformation).GetPeakValue()
-                        except Exception:
-                            peak = 1.0
-                    if peak > 0.001:
-                        out.add(name)
-                except Exception:
-                    continue
-            del sessions
-    except Exception as e:
-        log.info("could not read audio sessions: %s", e)
-    return sorted(out)
+    with _scan_lock:
+        if max_age > 0 and time.time() - _scan_cache["t"] < max_age:
+            return list(_scan_cache["v"])
+        try:
+            from Backend import ComSafe
+            found = ComSafe.run(_scan_sessions, timeout=4.0)
+        except Exception as e:
+            log.info("could not read audio sessions: %s", e)
+            found = []
+        _scan_cache["t"], _scan_cache["v"] = time.time(), list(found)
+        return list(found)
 
 
 def pause_playing(settle: float = 0.7):

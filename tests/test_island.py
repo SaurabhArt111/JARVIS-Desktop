@@ -161,7 +161,9 @@ def test_island_follows_the_music_with_a_wave(isl):
 def test_a_picture_in_progress_shows_on_the_idle_island(isl):
     w, eng = isl
     eng.imageEvent.emit({"type": "image_start", "job": "j9", "prompt": "x", "n": 1}); wait(500)
-    assert getattr(w, "_gen_dots", None) is not None
+    assert w._gen_active() and w.mode == "idle"                              # painted on the island itself (no child widgets to leave behind)
+    from Frontend.GUI import islandshapes
+    assert w.pill.width() >= islandshapes.gen_size("pill", 1.0)[0] - 1
     eng.imageEvent.emit({"type": "image_error", "job": "j9", "error": "nope"}); wait(500)
     assert w.mode == "result"                                               # the failure is shown, not swallowed
 
@@ -306,3 +308,235 @@ def test_outlines_blend_without_jumps_and_stay_attached_to_their_edge():
             if prev is not None:
                 assert abs(bb.width() - prev.width()) < 16 and abs(bb.height() - prev.height()) < 6     # smooth growth: no pop
             prev = bb
+
+
+# ------------------------------------------------------------------------------------------------- "Creating image…" can never stick
+def test_a_lost_done_event_cannot_leave_creating_image_on_the_island(isl):
+    """The reported bug: the picture was delivered but the island still said 'Creating image…'. The label is painted from the jobs' real
+    state now, so even when the 'done' event never arrives the idle island returns to normal by itself."""
+    from Backend import ImageGeneration as IG
+    w, eng = isl
+    normal = w._idle_size()[0]
+    job = IG.Job("lost1", "a cat")
+    IG._jobs["lost1"] = job
+    eng.imageEvent.emit({"type": "image_start", "job": "lost1", "prompt": "a cat", "n": 1}); wait(500)
+    assert w._gen_active() and w.pill.width() > normal
+    job.status = "done"                                                     # ...and no image_done event is ever delivered
+    wait(1800)
+    assert not w._gen_active() and not w._gen_jobs
+    assert w.mode == "idle" and w.pill.width() == pytest.approx(normal, abs=2)
+    assert not w._gen_watch.isActive()
+
+
+def test_a_forgotten_picture_job_expires(isl):
+    from Frontend.GUI.island import GEN_STALE_S
+    w, eng = isl
+    w._gen_jobs["ancient"] = time.time() - GEN_STALE_S - 5
+    w._gen_chk = 0.0
+    assert not w._gen_active() and not w._gen_jobs
+
+
+def test_the_creating_image_label_is_painted_not_a_widget(isl):
+    from PyQt5.QtWidgets import QLabel
+    w, eng = isl
+    eng.imageEvent.emit({"type": "image_start", "job": "p1", "prompt": "x", "n": 1}); wait(400)
+    assert not [c for c in w.findChildren(QLabel) if "Creating" in c.text()]
+    img = w.grab().toImage()
+    assert not img.isNull()
+    eng.imageEvent.emit({"type": "image_done", "job": "p1", "paths": [], "prompt": "x"}); wait(300)
+
+
+# ------------------------------------------------------------------------------------------------- chat session: 5 minutes
+def _talk(w, n=2):
+    for i in range(n):
+        w._hist_add("user", f"question {i}")
+        w._hist_add("assistant", f"answer {i}")
+
+
+def test_chatting_again_within_five_minutes_reopens_the_whole_conversation(isl):
+    w, eng = isl
+    _talk(w)
+    w._hist_t = time.time() - 4 * 60
+    assert w._session_live()
+    w.show_chat(focus=False); wait(500)
+    assert w._chat.has_messages() and not w._chat.is_compact()
+    assert w._chat.scroll.isVisible() and w.pill.height() > 150
+
+
+def test_after_five_minutes_a_small_input_bar_opens_and_the_old_chat_is_gone(isl):
+    w, eng = isl
+    _talk(w)
+    w._hist_t = time.time() - 5 * 60 - 5
+    assert not w._session_live()
+    w.show_chat(focus=False); wait(500)
+    assert not w._chat.has_messages() and w.pill.height() < 80
+    assert w._hist == []                                                   # a new session starts clean
+    w._hist_add("user", "hello again")
+    assert [m[1] for m in w._hist] == ["hello again"]
+
+
+def test_a_message_after_the_session_ended_starts_a_new_one(isl):
+    w, eng = isl
+    _talk(w)
+    w._hist_t = time.time() - 3600
+    w._hist_add("user", "fresh start")
+    assert [m[1] for m in w._hist] == ["fresh start"] and w._session_live()
+
+
+def test_the_session_length_is_a_setting(isl):
+    w, eng = isl
+    _talk(w)
+    Config.save({"IslandChatSession": "1"})
+    w._hist_t = time.time() - 90
+    assert not w._session_live()
+    Config.save({"IslandChatSession": "10"})
+    assert w._session_live()
+    Config.save({"IslandChatSession": "0"})                                # 0 = never keep the conversation: always the small bar
+    w._hist_t = time.time()
+    assert not w._session_live()
+    Config.save({"IslandChatSession": "5"})
+
+
+def test_a_conversation_stays_open_for_the_session_but_the_bare_bar_folds_quickly(isl):
+    w, eng = isl
+    Config.save({"IslandChatCollapse": "1"})
+    _talk(w)
+    w.show_chat(focus=False); wait(500)
+    w._last_activity = time.time() - 120                                   # two quiet minutes: a conversation is not folded away after 4 seconds
+    w._chat_tick(); wait(50)
+    assert w.mode == "chat"
+    w._last_activity = time.time() - 5 * 60 - 2                            # ...but after the whole session of inactivity it closes
+    w._chat_tick(); wait(500)
+    assert w.mode == "idle"
+    w._hist = []
+    w.show_chat(focus=False); wait(500)                                    # just the input bar: the short timer applies
+    w._last_activity = time.time() - 3
+    w._chat_tick(); wait(500)
+    assert w.mode == "idle"
+    Config.save({"IslandChatCollapse": "4"})
+
+
+def test_the_conversation_can_be_minimised_to_the_input_bar_and_comes_back(isl):
+    w, eng = isl
+    _talk(w)
+    w.show_chat(focus=False); wait(500)
+    tall = w.pill.height()
+    w._chat.min_btn.click(); wait(500)
+    assert w._chat.is_compact() and w.pill.height() < 80 < tall
+    assert w._chat.expand_btn.isVisibleTo(w._chat) and w._compact_pref
+    w.collapse(); wait(400)
+    w.show_chat(focus=False); wait(500)                                    # reopened within the session: still just the bar
+    assert w._chat.is_compact() and w._chat.has_messages()
+    w._chat._send_text = None
+    w._chat_submit("one more thing"); wait(500)                            # a new message brings the conversation back
+    assert not w._chat.is_compact() and w.pill.height() > 150 and not w._compact_pref
+    w._chat.min_btn.click(); wait(300)
+    w._chat.expand_btn.click(); wait(500)
+    assert not w._chat.is_compact()
+
+
+# ------------------------------------------------------------------------------------------------- Taskbar island: exact placement
+class _M:
+    def __init__(self, i, x, y, w, h, wh, primary=False):
+        self.index, self.x, self.y, self.w, self.h, self.primary = i, x, y, w, h, primary
+        self.wx, self.wy, self.ww, self.wh = x, y, w, wh
+
+
+def test_the_taskbar_island_sits_exactly_on_top_of_the_taskbar():
+    from Frontend.GUI.island import TASKBAR_OVERLAP, window_origin
+    a = _M(1, 0, 0, 1920, 1080, 1040, primary=True)                        # a 40 px taskbar
+    b = _M(2, 1920, 0, 2560, 1440, 1392)                                   # 150 % scaling: the window is 1.5x bigger in physical pixels
+    for mon, (ww, wh) in ((a, (700, 760)), (b, (1050, 1140))):
+        x, y = window_origin(True, mon, ww, wh)
+        assert y + wh == mon.wy + mon.wh + TASKBAR_OVERLAP                  # the window's bottom edge IS the taskbar's top edge (+ the small overlap)
+        assert x == mon.wx + (mon.ww - ww) // 2
+    x, y = window_origin(True, _M(1, 0, 0, 1920, 1080, 1080), 700, 760)     # auto-hidden taskbar: nothing to sink into
+    assert y + 760 == 1080
+
+
+def test_the_top_shapes_hang_from_the_top_edge_of_their_display():
+    from Frontend.GUI.island import window_origin
+    b = _M(2, 1920, 0, 2560, 1440, 1392)
+    assert window_origin(False, b, 1050, 1140) == (1920 + (2560 - 1050) // 2, 0)
+
+
+def test_the_display_choice_finds_the_right_monitor():
+    from Frontend.GUI.island import pick_monitor
+    a, b = _M(1, 0, 0, 1920, 1080, 1040, primary=True), _M(2, 1920, 0, 2560, 1440, 1392)
+    ms = [a, b]
+    assert pick_monitor(ms, "cursor", (2500, 300)) is b
+    assert pick_monitor(ms, "cursor", (100, 300)) is a
+    assert pick_monitor(ms, "cursor", None) is a
+    assert pick_monitor(ms, "primary", (2500, 300)) is a
+    assert pick_monitor(ms, "2", (100, 300)) is b
+    assert pick_monitor(ms, "7", (2500, 300)) is b                         # unknown number: fall back to 'cursor'
+    assert pick_monitor([], "cursor", (0, 0)) is None
+
+
+# ------------------------------------------------------------------------------------------------- StreamSync on every shape
+def test_streamsync_also_works_on_the_taskbar_island_and_hangs_from_the_top(isl):
+    w, eng = isl
+    Config.save({"IslandShape": "Taskbar"}); w.reload_settings(); wait(450)
+    assert w._bottom_anchored() and w._pill.bottom() == pytest.approx(w.height(), abs=1)
+    eng.track = _video(display=1)
+    eng.nowPlaying.emit(eng.track); wait(700)
+    assert w.mode == "stream"                                              # (it used to be switched off for this shape)
+    assert not w._bottom_anchored() and w._pill.top() == pytest.approx(0, abs=1)
+    eng.set_state("listening"); wait(600)
+    assert w.mode == "listening" and w._bottom_anchored()                  # waking Jarvis: listening look, back on the taskbar
+    eng.set_state("idle"); wait(900)
+    assert w.mode == "stream"
+    eng.track = _video(display=1); eng.track.status = "stopped"
+    eng.nowPlaying.emit(eng.track); wait(3800)
+    assert w.mode == "idle" and w._bottom_anchored()
+    Config.save({"IslandShape": "Pill"}); w.reload_settings()
+
+
+def test_streamsync_can_be_limited_to_full_screen_videos(isl):
+    w, eng = isl
+    Config.save({"IslandStreamFullscreenOnly": "On"}); w.reload_settings()
+    t = _video(display=1); t.video.fullscreen = False
+    eng.track = t
+    eng.nowPlaying.emit(t); wait(500)
+    assert w.mode == "idle"                                                # a windowed video leaves the island alone
+    t2 = _video(display=1, hwnd=78); t2.video.fullscreen = True
+    eng.track = t2
+    eng.nowPlaying.emit(t2); wait(600)
+    assert w.mode == "stream"
+    Config.save({"IslandStreamFullscreenOnly": "Off"}); w.reload_settings()
+
+
+# ------------------------------------------------------------------------------------------------- the new Listening / Thinking bar
+def test_the_listening_bar_follows_the_microphone_level(isl):
+    w, eng = isl
+    eng.set_state("listening"); wait(500)
+    assert w.mode == "listening" and w._listen is not None and w._beat_timer.isActive()      # the rim animates while listening
+    quiet = w._listen.level()
+    for _ in range(12):
+        eng.levelChanged.emit(0.6); wait(30)
+    assert w._listen.level() > quiet + 0.2 and w._glow > 0.2
+    assert not w.grab().toImage().isNull()
+    eng.set_state("thinking"); wait(500)
+    assert w.mode == "thinking" and w._listen is not None and w._listen.state == "thinking"
+    eng.thinkingText.emit("Opening Chrome…"); wait(100)
+    assert "Chrome" in w._listen.text
+    eng.set_state("idle"); wait(500)
+    assert w._listen is None and not w._beat_timer.isActive() or w.mode != "listening"
+
+
+@pytest.mark.parametrize("shape", ["Pill", "Notch", "Taskbar"])
+def test_the_listening_bar_fills_every_shape(isl, shape):
+    from PyQt5.QtCore import QRectF
+    w, eng = isl
+    Config.save({"IslandShape": shape}); w.reload_settings(); wait(400)
+    eng.set_state("listening"); wait(700)
+    assert w.mode == "listening" and w._listen.isVisible()
+    # the outline has finished morphing into a panel: the bar sits fully inside it (it used to stay half-way between the bowl and a panel)
+    path = w._shape_path(w._pill)
+    r = w._pill
+    from PyQt5.QtCore import QPointF
+    cx, cy = r.center().x(), r.center().y()
+    for pt in (QPointF(cx, cy), QPointF(r.left() + 8, cy), QPointF(r.right() - 8, cy), QPointF(cx, r.top() + 5), QPointF(cx, r.bottom() - 5)):
+        assert path.contains(pt), pt
+    eng.set_state("idle"); wait(500)
+    Config.save({"IslandShape": "Pill"}); w.reload_settings()

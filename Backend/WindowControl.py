@@ -89,30 +89,45 @@ class Win:
 
 
 # ---------------------------------------------------------------- displays
+if IS_WIN:
+    class DEVMODEW(ctypes.Structure):
+        _fields_ = [("dmDeviceName", ctypes.c_wchar * 32), ("dmSpecVersion", wintypes.WORD), ("dmDriverVersion", wintypes.WORD),
+                    ("dmSize", wintypes.WORD), ("dmDriverExtra", wintypes.WORD), ("dmFields", wintypes.DWORD),
+                    ("dmPositionX", ctypes.c_long), ("dmPositionY", ctypes.c_long), ("dmDisplayOrientation", wintypes.DWORD),
+                    ("dmDisplayFixedOutput", wintypes.DWORD), ("dmColor", ctypes.c_short), ("dmDuplex", ctypes.c_short),
+                    ("dmYResolution", ctypes.c_short), ("dmTTOption", ctypes.c_short), ("dmCollate", ctypes.c_short),
+                    ("dmFormName", ctypes.c_wchar * 32), ("dmLogPixels", wintypes.WORD), ("dmBitsPerPel", wintypes.DWORD),
+                    ("dmPelsWidth", wintypes.DWORD), ("dmPelsHeight", wintypes.DWORD), ("dmDisplayFlags", wintypes.DWORD),
+                    ("dmDisplayFrequency", wintypes.DWORD), ("dmICMMethod", wintypes.DWORD), ("dmICMIntent", wintypes.DWORD),
+                    ("dmMediaType", wintypes.DWORD), ("dmDitherType", wintypes.DWORD), ("dmReserved1", wintypes.DWORD),
+                    ("dmReserved2", wintypes.DWORD), ("dmPanningWidth", wintypes.DWORD), ("dmPanningHeight", wintypes.DWORD)]
+
+_hz_cache = {}                 # display device -> (time, hertz): the refresh rate does not change while Jarvis runs
+_mon_cache = {"t": 0.0, "v": []}
+MON_TTL = 2.0                  # seconds a monitor list is reused (list_windows / video detection ask every second)
+
+
 def _refresh_rate(device):
+    hit = _hz_cache.get(device)
+    if hit and time.time() - hit[0] < 120:
+        return hit[1]
+    hz = 0
     try:
-        class DEVMODEW(ctypes.Structure):
-            _fields_ = [("dmDeviceName", ctypes.c_wchar * 32), ("dmSpecVersion", wintypes.WORD), ("dmDriverVersion", wintypes.WORD),
-                        ("dmSize", wintypes.WORD), ("dmDriverExtra", wintypes.WORD), ("dmFields", wintypes.DWORD),
-                        ("dmPositionX", ctypes.c_long), ("dmPositionY", ctypes.c_long), ("dmDisplayOrientation", wintypes.DWORD),
-                        ("dmDisplayFixedOutput", wintypes.DWORD), ("dmColor", ctypes.c_short), ("dmDuplex", ctypes.c_short),
-                        ("dmYResolution", ctypes.c_short), ("dmTTOption", ctypes.c_short), ("dmCollate", ctypes.c_short),
-                        ("dmFormName", ctypes.c_wchar * 32), ("dmLogPixels", wintypes.WORD), ("dmBitsPerPel", wintypes.DWORD),
-                        ("dmPelsWidth", wintypes.DWORD), ("dmPelsHeight", wintypes.DWORD), ("dmDisplayFlags", wintypes.DWORD),
-                        ("dmDisplayFrequency", wintypes.DWORD), ("dmICMMethod", wintypes.DWORD), ("dmICMIntent", wintypes.DWORD),
-                        ("dmMediaType", wintypes.DWORD), ("dmDitherType", wintypes.DWORD), ("dmReserved1", wintypes.DWORD),
-                        ("dmReserved2", wintypes.DWORD), ("dmPanningWidth", wintypes.DWORD), ("dmPanningHeight", wintypes.DWORD)]
         dm = DEVMODEW(); dm.dmSize = ctypes.sizeof(dm)
         if ctypes.sizeof(dm) == 220 and user32.EnumDisplaySettingsW(device, -1, ctypes.byref(dm)):
-            return int(dm.dmDisplayFrequency)
+            hz = int(dm.dmDisplayFrequency)
     except Exception:
-        pass
-    return 0
+        hz = 0
+    _hz_cache[device] = (time.time(), hz)
+    return hz
 
 
-def list_monitors():
+def list_monitors(fresh: bool = False):
+    """The displays, left to right (index 1, 2 ...). Reused for MON_TTL seconds unless `fresh`."""
     if not IS_WIN:
         return []
+    if not fresh and _mon_cache["v"] and time.time() - _mon_cache["t"] < MON_TTL:
+        return list(_mon_cache["v"])
     found = []
 
     MonitorEnumProc = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HMONITOR, wintypes.HDC,
@@ -139,6 +154,8 @@ def list_monitors():
     found.sort(key=lambda m: (m.x, m.y))
     for i, m in enumerate(found, 1):
         m.index = i
+    if found:
+        _mon_cache["t"], _mon_cache["v"] = time.time(), list(found)
     return found
 
 
@@ -181,12 +198,22 @@ def _class(hwnd):
         return ""
 
 
+_proc_cache = {}
+
+
 def _proc(pid):
+    hit = _proc_cache.get(pid)
+    if hit and time.time() - hit[0] < 8.0:
+        return hit[1]
     try:
         import psutil
-        return psutil.Process(pid).name()
+        name = psutil.Process(pid).name()
     except Exception:
-        return ""
+        name = ""
+    if len(_proc_cache) > 400:
+        _proc_cache.clear()
+    _proc_cache[pid] = (time.time(), name)
+    return name
 
 
 def _real_process(hwnd, pid):
@@ -573,6 +600,38 @@ def screen_off():
         return False
     user32.SendMessageW(0xFFFF, 0x0112, 0xF170, 2)
     return True
+
+
+if IS_WIN:
+    _u32 = ctypes.WinDLL("user32", use_last_error=True)             # a private copy: exact argument types, no clash with other modules
+    _u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+    _u32.GetWindowRect.restype = wintypes.BOOL
+    _u32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    _u32.SetWindowPos.restype = wintypes.BOOL
+
+
+def window_rect(hwnd):
+    """(left, top, right, bottom) of a window in physical pixels, or None."""
+    if not IS_WIN or not hwnd:
+        return None
+    r = RECT()
+    try:
+        if _u32.GetWindowRect(hwnd, ctypes.byref(r)):
+            return r.left, r.top, r.right, r.bottom
+    except Exception:
+        pass
+    return None
+
+
+def move_window(hwnd, x, y, topmost=True):
+    """Move a window (physical pixels) without resizing or activating it; topmost keeps it above full-screen apps and the taskbar."""
+    if not IS_WIN or not hwnd:
+        return False
+    flags = 0x0001 | 0x0010 | 0x0040                                  # NOSIZE | NOACTIVATE | SHOWWINDOW
+    try:
+        return bool(_u32.SetWindowPos(hwnd, -1 if topmost else 0, int(x), int(y), 0, 0, flags))
+    except Exception:
+        return False
 
 
 def cursor_monitor():

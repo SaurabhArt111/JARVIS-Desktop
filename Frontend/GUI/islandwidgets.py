@@ -303,7 +303,7 @@ class MusicPanel(Panel):
         vb = self._vbar()
         v = int(max(0.0, min(1.0, (x - vb.x()) / vb.width())) * 100)
         self._vol, self._muted = v, False
-        threading.Thread(target=lambda: __import__("Backend.SystemControl", fromlist=["x"]).set_volume(v), daemon=True).start()
+        __import__("Backend.SystemControl", fromlist=["x"]).apply_level("volume", v)          # one worker, newest value wins (no thread per mouse move)
 
     def mouseMoveEvent(self, e):
         k = next((k for k in ("prev", "play", "next") if self._btn(k).contains(e.pos())), None)
@@ -672,7 +672,7 @@ class StreamPanel(Panel):
         vb = self._vbar()
         v = int(max(0.0, min(1.0, (x - vb.x()) / vb.width())) * 100)
         self._vol, self._muted = v, False
-        threading.Thread(target=lambda: __import__("Backend.SystemControl", fromlist=["x"]).set_volume(v), daemon=True).start()
+        __import__("Backend.SystemControl", fromlist=["x"]).apply_level("volume", v)          # one worker, newest value wins (no thread per mouse move)
         self.update()
 
     def mousePressEvent(self, e):

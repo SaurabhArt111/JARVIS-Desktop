@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """The chat that lives inside the Dynamic Island.
 
-Tap the pill: a one-line input bar appears. Send a message: the latest messages show above it and the panel grows as new ones arrive,
-up to a fixed maximum height (then the list scrolls). A header (voice on/off, open the full chat, close) appears once there is a
-conversation. The island folds back into the pill after a few seconds of inactivity (see island.py) - the panel itself only reports
-activity (typing, hovering, scrolling) so that timer can wait for you.
+Tap the pill: a one-line input bar appears (or, when you were chatting a moment ago, the whole conversation above it). Send a message: the
+latest messages show above the bar and the panel grows as new ones arrive, up to a fixed maximum height (then the list scrolls). A header
+(voice on/off, open the full chat, "input bar only", close) appears once there is a conversation. "Input bar only" folds the conversation
+away without losing it; a new message (or the little chat button next to the input) brings it back. The island folds back into the pill
+after a period of inactivity (see island.py) - the panel itself only reports activity (typing, hovering, scrolling) so that timer can wait.
 
 Design after the supplied reference, improved: timestamps sit under the text instead of overlapping it, a typing indicator shows
 what Jarvis is doing right now ("Opening Chrome…"), and rich answers (weather, music, calendar, ...) appear inline as cards.
@@ -148,10 +149,13 @@ class ChatPanel(QWidget):
     voiceToggled = pyqtSignal(bool)          # True = allow speaking
     activity = pyqtSignal()                  # typing / hovering / scrolling: the island restarts its inactivity timer
     sizeChanged = pyqtSignal()               # the wanted height changed (a message arrived ...)
+    compactChanged = pyqtSignal(bool)        # the conversation was folded away to the input bar (True) or shown again (False)
 
-    def __init__(self, pal, width, history=None, parent=None):
+    def __init__(self, pal, width, history=None, parent=None, compact=False):
         super().__init__(parent)
         self.pal = pal
+        self._compact = bool(compact)
+        self._loading = True
         self.setFixedWidth(width)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setStyleSheet("background: transparent;")
@@ -182,9 +186,11 @@ class ChatPanel(QWidget):
         hl.addWidget(self.status, 1)
         self.open_btn = IconButton("maximize-2", "Open the full chat\nContinue this conversation in the Jarvis window.", 15, color=pal["muted"], box=30)
         self.open_btn.clicked.connect(self.openAppClicked.emit)
+        self.min_btn = IconButton("chevron-down", "Input bar only\nFold the conversation away and keep just the input bar. It stays in this session.", 17, color=pal["muted"], box=30)
+        self.min_btn.clicked.connect(lambda: self.set_compact(True))
         self.close_btn = IconButton("x", "Close\nFold the island back into the pill. Tap the pill any time to reopen.", 16, color=pal["muted"], box=30)
         self.close_btn.clicked.connect(self.closeClicked.emit)
-        for b in (self.open_btn, self.close_btn):
+        for b in (self.min_btn, self.open_btn, self.close_btn):
             hl.addWidget(b)
         self.header.setFixedHeight(HEADER_H)
         self.header.hide()
@@ -221,6 +227,10 @@ class ChatPanel(QWidget):
         rl.setContentsMargins(8, 4, 6, 4)
         rl.setSpacing(8)
         rl.addWidget(_Glyph(pal))
+        self.expand_btn = IconButton("message-square", "Show the conversation\nBring the chat above the input bar back.", 18, color=pal["accent"], box=34)
+        self.expand_btn.clicked.connect(lambda: self.set_compact(False))
+        self.expand_btn.hide()
+        rl.addWidget(self.expand_btn)
         self.edit = QLineEdit()
         self.edit.setPlaceholderText(f"Ask {Config.assistant_name()} anything…")
         self.edit.setStyleSheet(f"QLineEdit{{background:transparent; border:none; color:{pal['text']}; font-size:15px; padding:6px;}}")
@@ -242,6 +252,7 @@ class ChatPanel(QWidget):
         self.set_voice(False, False)
         for it in (history or []):
             self.add_message(*it, animate=False)
+        self._loading = False
         self._relayout()
 
     # ------------------------------------------------------------------ public
@@ -250,6 +261,29 @@ class ChatPanel(QWidget):
 
     def messages(self):
         return list(self._items)
+
+    def is_compact(self):
+        return self._compact
+
+    def set_compact(self, on: bool):
+        """Fold the conversation away to the input bar (keeping it), or bring it back."""
+        on = bool(on) and bool(self._items)
+        if on == self._compact:
+            return
+        self._compact = on
+        if not on:
+            self._reveal_list()
+        self._relayout()
+        self._to_bottom()
+        self.compactChanged.emit(on)
+        if not on:
+            self.edit.setFocus()
+
+    def _uncompact(self):
+        """A message arrived / Jarvis is working: the conversation must be visible."""
+        if self._compact and not self._loading:
+            self._compact = False
+            self.compactChanged.emit(False)
 
     def text_empty(self):
         return not self.edit.text().strip()
@@ -262,6 +296,8 @@ class ChatPanel(QWidget):
 
     def set_busy(self, busy: bool, status: str = ""):
         self._busy = busy
+        if busy:
+            self._uncompact()
         self.typing.text = status if busy else ""
         self.typing.setVisible(busy)
         self.status.setText(status if busy else "")
@@ -291,6 +327,7 @@ class ChatPanel(QWidget):
     def add_message(self, role, text, ts=None, card=None, animate=True):
         ts = ts or dt.datetime.now().isoformat(timespec="seconds")
         self._items.append((role, text, ts, card))
+        self._uncompact()
         row = QWidget()
         row.setStyleSheet("background: transparent;")
         h = QHBoxLayout(row)
@@ -324,7 +361,7 @@ class ChatPanel(QWidget):
 
     # ------------------------------------------------------------------ internals
     def _reveal_list(self):
-        if self._items or self._busy:
+        if (self._items or self._busy) and not self._compact:
             self.header.show()
             self.scroll.show()
 
@@ -335,12 +372,14 @@ class ChatPanel(QWidget):
         return max(h, self.list.sizeHint().height())
 
     def _relayout(self):
-        if not (self._items or self._busy):
+        self.expand_btn.setVisible(self._compact and bool(self._items))
+        if not (self._items or self._busy) or self._compact:
             self._list_h = 0
             self.scroll.hide()
             self.header.hide()
             self.sizeChanged.emit()
             return
+        self._reveal_list()
         ch = self._content_height()
         self.inner.setFixedSize(self._inner_w - 4, ch)
         self._list_h = min(MAX_LIST, ch + 2)
@@ -351,7 +390,7 @@ class ChatPanel(QWidget):
     def desired_height(self):
         """Total height the island should give this panel."""
         h = 4 + INPUT_H
-        if self.scroll.isVisible() or self._items or self._busy:
+        if self._list_h > 0 and not self._compact:
             h += HEADER_H + 4 + self._list_h + 4
         return h
 

@@ -93,11 +93,14 @@ DEFAULTS = {
     "IslandMusicHover": "On",       # hovering the idle island while music plays opens the player
     "IslandOverFullscreen": "On",   # keep the island above full-screen apps
     "IslandAccent": "",             # empty = follow the app accent, or a colour like #00A3E6
-    "IslandChatCollapse": "4",      # seconds of inactivity before the island chat folds back into the pill (0 = never)
+    "IslandChatCollapse": "4",      # seconds of inactivity before a small input bar (no conversation) folds back into the pill (0 = never)
+    "IslandChatSession": "5",       # minutes: chat again within this time and the island reopens the whole scrolling conversation (it also stays open that long);
+                                    # after a longer break the next tap gives a fresh small input bar (0 = always start with the small bar)
     "IslandSpeak": "Off",           # speak the answers to messages typed in the island chat (the speaker button there)
     "VoiceMuted": "Off",            # Jarvis's voice is muted everywhere (title-bar speaker / island speaker)
     "WakeSensitivity": "medium",    # low | medium | high - how readily the wake word fires
-    "IslandStreamSync": "On",       # video on the island's display: the island becomes the StreamSync bar
+    "IslandStreamSync": "On",       # video on the island's display: the island becomes the StreamSync bar (Pill, Notch and Taskbar)
+    "IslandStreamFullscreenOnly": "Off",   # ... only when that video is full screen (a video in a normal window leaves the island alone)
     "IslandWidgetsOnAsk": "On",     # weather / system / reminders / music answers appear as island widgets
 
     # ---- images

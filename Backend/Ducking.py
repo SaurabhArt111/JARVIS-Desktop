@@ -349,9 +349,15 @@ def diagnose():
     if not IS_WIN:
         return []
     try:
-        from Backend import SystemControl as SC
-        with SC._com():
-            rows = [{"name": s.name, "pid": s.pid, "volume": round(s.get(), 2), "own": s.own} for s in PycawBackend().sessions(include_own=True)]
+        from Backend import ComSafe
+
+        def read():
+            sessions = PycawBackend().sessions(include_own=True)
+            try:
+                return [{"name": s.name, "pid": s.pid, "volume": round(s.get(), 2), "own": s.own} for s in sessions]
+            finally:
+                del sessions
+        rows = ComSafe.run(read, timeout=6.0)
         log.info("ducking diagnose: %s", rows)
         return rows
     except Exception as e:
@@ -370,16 +376,22 @@ def recover():
             saved = json.load(f)
         if not saved:
             return
-        from Backend import SystemControl as SC
-        with SC._com():
-            for s in PycawBackend().sessions():
-                for k, o in saved.items():
-                    if k.split("|", 1)[0] == s.name:
-                        try:
-                            if s.get() < o - 0.02:
-                                s.set(o)
-                        except Exception:
-                            pass
+        from Backend import ComSafe
+
+        def restore():
+            sessions = PycawBackend().sessions()
+            try:
+                for s in sessions:
+                    for k, o in saved.items():
+                        if k.split("|", 1)[0] == s.name:
+                            try:
+                                if s.get() < o - 0.02:
+                                    s.set(o)
+                            except Exception:
+                                pass
+            finally:
+                del sessions
+        ComSafe.run(restore, timeout=6.0)
         with open(RECOVERY, "w", encoding="utf-8") as f:
             f.write("{}")
         log.info("restored app volumes left lowered by a previous run")

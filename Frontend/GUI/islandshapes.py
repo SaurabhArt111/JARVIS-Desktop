@@ -114,9 +114,13 @@ def _polygon(pts):
     return path
 
 
-def outline(r: QRectF, kind: str, idle_h: float) -> QPainterPath:
-    """Notch / Taskbar outline for the island rectangle r, morphing from the idle shape (when r is about idle_h tall) to a full panel."""
-    t = max(0.0, min(1.0, (r.height() - idle_h - 4) / 46.0))
+def outline(r: QRectF, kind: str, idle_h: float, full_h: float = 0.0, t_min: float = 0.0) -> QPainterPath:
+    """Notch / Taskbar outline for the island rectangle r, morphing from the idle shape (when r is about idle_h tall) to a full panel.
+    `full_h` is the height at which the panel form is complete (the height the island is growing to); without it a fixed 46 px of growth is used,
+    which left a short bar (the Listening look) stuck half way between the bowl and the panel. `t_min` (0..1) keeps the outline at least that far
+    towards the panel form: the idle island uses it while it carries a wide label ("Creating image…") that would not fit the small bowl."""
+    span = (full_h - idle_h - 4) if full_h > idle_h + 8 else 46.0
+    t = max(0.0, min(1.0, max(t_min, (r.height() - idle_h - 4) / max(12.0, span))))
     b = bowl(kind)
     w, h = r.width(), r.height()
     S = min(18.0, max(6.0, h / 3.0))
@@ -144,6 +148,17 @@ def stream_paths(r: QRectF):
         path.closeSubpath()
         return path
     return build(STREAM_FILL), build(STREAM_RIM)
+
+
+GEN_W = {"pill": 168, "notch": 236, "taskbar": 292}          # width of the idle island while a picture is being made (room for its label)
+
+
+def gen_size(kind: str, scale: float):
+    """(w, h) of the idle island while a picture is being made: the normal idle height, wide enough for the animation and its label."""
+    w, h = idle_size(kind, False, scale)
+    if kind == "taskbar":
+        h = max(h, round(32 * scale))                       # the label sits in a low flat bar, not in the narrow hump
+    return max(w, round(GEN_W.get(kind, 168) * scale)), h
 
 
 def idle_size(kind: str, wave: bool, scale: float):

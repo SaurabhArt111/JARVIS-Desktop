@@ -3,7 +3,29 @@
 Calm light/dark interface, a Siri-style **Dynamic Island**, voice + text control, multi-display window management,
 cloud **and local** AI with automatic fallback. Windows 10/11 is the primary target.
 
-## What's new in v4.1 (fixes from real-PC testing + new designs)
+## What's new in v4.2 (crash fixes + island polish)
+
+**Fixed**
+* **Random native crashes** (`Data/Logs/crash.log`: "comtypes ... unknwn.py in Release", with an innocent-looking frame below it). Windows audio (volume,
+  audio sessions, loudness meter, brightness) used COM on short-lived threads that were torn down while interface pointers were still alive; the pointers
+  were then released by whichever thread ran Python's garbage collector. All COM now lives on ONE long-lived worker thread (`Backend/ComSafe.py`), pointers
+  are released there, two double-release bugs are gone, and the GPU poller / volume slider no longer spawn a thread per tick or mouse move.
+* **StreamSync never triggered** - the video detection asked windows for a `focused` field that does not exist (it is `active`), failed quietly and always
+  answered "no video". It now finds the right window of a multi-window browser, the display it is on, and whether it is full screen; the Taskbar shape
+  supports StreamSync too (the bar hangs from the top of the display, then the island goes back to the taskbar). *Customize > Dynamic Island > only for
+  full-screen videos* limits it to full-screen playback.
+* **"Creating image…" stuck after the picture arrived** - the label is now painted from the real state of the picture jobs (never from a remembered event),
+  re-checked every second, and expires after 15 minutes.
+* **Taskbar island floating above the taskbar** - on mixed-DPI / multi-display setups Qt's coordinates were off; the island is now placed in physical pixels
+  from the display's work area, sunk 2 px into the taskbar, verified every 2 s (and after a display or taskbar change).
+**New**
+* **Chat session** - keep chatting within 5 minutes (*Customize > Chat session*) and tapping the island opens the whole scrolling conversation, which then
+  stays open until you have been idle that long. After a longer break you get just a small input bar. A new *input bar only* button minimises the
+  conversation without losing it.
+* **New Listening / Thinking bar** (every shape): glowing mic orb that follows your voice, shimmering "Listening…", live voice bars driven by the microphone
+  level, and an aurora that circles the island's edge. Thinking shows a spinner and the live status.
+
+## v4.1 (fixes from real-PC testing + new designs)
 
 **Fixed**
 * **Black island on tap** - the chat panel could end up invisible when it resized while opening. It now always appears (regression test included).
@@ -59,8 +81,9 @@ in a row don't make the music pump, and if Jarvis is killed mid-sentence the vol
 * **Idle:** a floating *pill* or a *notch* attached to the top edge (your design), with a lit dot - or, while music plays, a live **beat wave**
   that follows the real output loudness. Hover it during music to open the player. Middle-click pauses / resumes. Right-click for a menu.
 * **Tap = chat.** One input line; send and the latest messages appear, the island grows with each new message up to a fixed maximum height (then it
-  scrolls), with a **speaker switch (Jarvis speaks / stays silent)**, *open the full chat* and *close*. It folds back after 3-4 s of inactivity
-  (configurable; never while you type, hover, or Jarvis is working or speaking) and reopens any time - with the recent conversation.
+  scrolls), with a **speaker switch (Jarvis speaks / stays silent)**, *open the full chat*, *input bar only* and *close*. A bare input bar folds back
+  after 3-4 s of inactivity; a conversation stays for the whole chat session (5 min by default). Never while you type, hover, or Jarvis is working or
+  speaking. Reopen any time - within the session with the whole conversation, later with a fresh bar.
 * **Listening look:** *Bar* (island bar with orb + ribbon) or *Orb* (just the orb you chose on the Home page, no background, size up to 150 px).
 * **Widgets** from your design - Music, Reminder calendar, Hardware monitor, Weather - appear when you ask for them (or from the right-click menu).
 * **Beyond a notification pill:** sized by its content (no clipping), follows the display you pick, stays above full-screen apps, shows a mini
