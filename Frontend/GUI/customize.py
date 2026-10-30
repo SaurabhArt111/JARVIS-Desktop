@@ -14,6 +14,7 @@ from PyQt5.QtGui import QColor, QPainter, QPen
 from PyQt5.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from Backend import Config
+from .idle import gate
 from . import appicon, icons, theme
 from .flow import FlowLayout
 from .designer import IslandDesigner, OrbOptionsCard
@@ -140,7 +141,7 @@ class IslandPreview(QWidget):
         self._lay = QHBoxLayout(self); self._lay.setContentsMargins(26, 14, 26, 14); self._lay.setSpacing(12)
         self.refresh()
         self._lv = 0.0
-        self._t = QTimer(self); self._t.timeout.connect(self._demo); self._t.start(40)
+        self._t = QTimer(self); self._t.timeout.connect(self._demo); self._t.start(40); gate(self, self._t)
         self._n = 0
 
     def refresh(self):
@@ -294,7 +295,7 @@ class CustomizePage(QWidget):
         col.addStretch(1)
 
         self._n = 0
-        self._tm = QTimer(self); self._tm.timeout.connect(self._drive); self._tm.start(40)
+        self._tm = QTimer(self); self._tm.timeout.connect(self._drive); self._tm.start(40); gate(self, self._tm)
         self._state("Listening")
 
     # ------------------------------------------------------------------------------------ actions

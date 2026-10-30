@@ -17,6 +17,7 @@ from .home import HomePage
 from .settings import SettingsPage
 from .skills import SkillsPage
 from .widgets import IconButton, NavButton, Pill
+from .idle import gate
 
 PAGES = [("home", "Home", "home", "Home\nYour dashboard: system status, quick actions and activity."),
          ("chat", "Chat", "message-circle", "Chat\nTalk or type to Jarvis and see the whole conversation."),
@@ -59,7 +60,7 @@ class TalkButton(QAbstractButton):
         self.setCursor(Qt.PointingHandCursor)
         self.state = "standby"
         self._t = 0.0
-        self._timer = QTimer(self); self._timer.timeout.connect(self._tick); self._timer.start(40)
+        self._timer = QTimer(self); self._timer.timeout.connect(self._tick); self._timer.start(40); gate(self, self._timer)
         self.set_state("standby")
 
     def set_state(self, s):
@@ -216,7 +217,7 @@ class MainWindow(QMainWindow):
         self._mic(engine.hub.state, "")
         self.go(0)
         self.refresh_status()
-        self._t = QTimer(self); self._t.timeout.connect(self.refresh_status); self._t.start(5000)
+        self._t = QTimer(self); self._t.timeout.connect(self.refresh_status); self._t.start(5000); gate(self, self._t, on_show=self.refresh_status)
 
     # --------------------------------------------------------------- pages
     def _make_pages(self):

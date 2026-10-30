@@ -640,3 +640,37 @@ def cursor_monitor():
     pt = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(pt))
     return monitor_for_rect(pt.x, pt.y, pt.x, pt.y)
+
+
+# ------------------------------------------------------------ full-screen detection
+_SHELL_CLASSES = {"progman", "workerw", "shell_traywnd", "shell_secondarytraywnd", "windows.ui.core.corewindow", "xamlexplorerhostislandwindow"}
+
+
+def covers_monitor(rect, mon, tol=2):
+    """True when a window rectangle (physical pixels) covers a whole display - the test for 'this window is full screen'."""
+    l, t, r, b = rect
+    return l <= mon.x + tol and t <= mon.y + tol and r >= mon.x + mon.w - tol and b >= mon.y + mon.h - tol
+
+
+def foreground_fullscreen(monitors=None):
+    """The display (a Monitor) that the window in front fills completely - a full-screen video, game or presentation - or None.
+    The desktop, the taskbar and Jarvis' own windows never count. Cheap enough for a 2 s tick: one foreground-window query and one rectangle."""
+    if not IS_WIN:
+        return None
+    try:
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return None
+        if _class(hwnd).lower() in _SHELL_CLASSES:
+            return None
+        title = _title(hwnd).lower()
+        if any(m in title for m in _OWN_MARKERS):
+            return None
+        r = window_rect(hwnd)
+        if r is None:
+            return None
+        mons = monitors or list_monitors()
+        mon = monitor_for_rect(*r, monitors=mons)
+        return mon if mon is not None and covers_monitor(r, mon) else None
+    except Exception:
+        return None

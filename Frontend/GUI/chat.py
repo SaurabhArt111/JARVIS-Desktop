@@ -10,6 +10,7 @@ from PyQt5.QtWidgets import (QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel
                              QVBoxLayout, QWidget)
 
 from Backend import Config, LLM
+from .idle import gate
 from . import cards, icons, theme
 from .widgets import IconButton, Spinner
 
@@ -132,7 +133,7 @@ class Typing(QFrame):
         self.lbl = QLabel("Thinking"); self.lbl.setFont(theme.font(10)); self.lbl.setStyleSheet(f"color:{theme.C['muted']}; background:transparent;")
         lay.addSpacing(2); lay.addWidget(self.spin, 0, Qt.AlignVCenter); lay.addWidget(self.lbl, 0, Qt.AlignVCenter); lay.addStretch()
         self._n, self._base = 0, "Thinking"
-        self._t = QTimer(self); self._t.timeout.connect(self._tick); self._t.start(380)
+        self._t = QTimer(self); self._t.timeout.connect(self._tick); self._t.start(380); gate(self, self._t)
 
     def set_text(self, text):
         self._base = text

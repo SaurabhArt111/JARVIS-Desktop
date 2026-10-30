@@ -101,6 +101,12 @@ def panel(w: float, h: float, S: float, rb: float, n: int = N_POINTS):
     return resample(pts, n)
 
 
+@lru_cache(maxsize=64)
+def _panel_cached(w, h, S, rb):
+    """panel() for a size seen a moment ago (a repaint of the same frame, a steady chat panel) costs nothing."""
+    return tuple(panel(w, h, S, rb))
+
+
 def _blend(a, b, t):
     return [(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t) for (x0, y0), (x1, y1) in zip(a, b)]
 
@@ -123,17 +129,18 @@ def outline(r: QRectF, kind: str, idle_h: float, full_h: float = 0.0, t_min: flo
     t = max(0.0, min(1.0, max(t_min, (r.height() - idle_h - 4) / max(12.0, span))))
     b = bowl(kind)
     w, h = r.width(), r.height()
+    bowl_pts = [(r.left() + x * w, r.top() + y * h) for x, y in b]
+    if t <= 0:
+        return _polygon(bowl_pts)                                  # the idle island: no panel to compute at all
     S = min(18.0, max(6.0, h / 3.0))
     rb = min(26.0, h / 2.0)
-    pan = panel(w, h, S, rb)
+    pan = _panel_cached(round(w, 1), round(h, 1), round(S, 1), round(rb, 1))
     if kind == "taskbar":
         # the panel grows UPWARD from the taskbar: mirror it. The bowl is already in rect space (y = 1 is the attached bottom).
-        bowl_pts = [(r.left() + x * w, r.top() + y * h) for x, y in b]
         pan_pts = [(r.left() + px, r.bottom() - py) for px, py in pan]
     else:
-        bowl_pts = [(r.left() + x * w, r.top() + y * h) for x, y in b]
         pan_pts = [(r.left() + px, r.top() + py) for px, py in pan]
-    pts = bowl_pts if t <= 0 else (pan_pts if t >= 1 else _blend(bowl_pts, pan_pts, t))
+    pts = pan_pts if t >= 1 else _blend(bowl_pts, pan_pts, t)
     return _polygon(pts)
 
 

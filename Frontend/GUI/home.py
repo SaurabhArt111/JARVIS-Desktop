@@ -16,6 +16,7 @@ from . import icons, theme
 from .cards import LevelCard
 from .flow import FlowLayout
 from .widgets import Card, Gauge, IconButton, Sparkline, Spinner, _STATE_LABEL, make_orb
+from .idle import gate
 
 COMPACT_BELOW = 800        # window height (px) under which the compact layout is used
 
@@ -153,6 +154,7 @@ class HomePage(QWidget):
         self._net_last = psutil.net_io_counters(); self._gpu = None
         self._tick = QTimer(self); self._tick.timeout.connect(self._update); self._tick.start(1000)
         self._gpu_t = QTimer(self); self._gpu_t.timeout.connect(self._poll_gpu); self._gpu_t.start(3000)
+        gate(self, self._tick, self._gpu_t, on_show=self._update)
         self._apply_layout(self.height() < COMPACT_BELOW)
         self._update(); self._poll_gpu(); self.refresh_displays(); self.set_hint()
 

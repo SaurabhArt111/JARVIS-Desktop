@@ -12,6 +12,7 @@ from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradient
 from PyQt5.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QVBoxLayout, QWidget)
 
 from Backend import Browsers, Config, SystemControl
+from .idle import gate
 from . import appicons, icons, theme
 
 _opened = set()          # browse tokens already opened (prevents double-opening from chat + island)
@@ -58,7 +59,7 @@ class _Ring(QWidget):
         self.setFixedSize(64, 64)
         self.label = QLabel(self); self.label.setAlignment(Qt.AlignCenter); self.label.setGeometry(0, 0, 64, 64)
         self.label.setFont(theme.font(10, True, mono=True)); self.label.setStyleSheet(f"background: transparent; color: {self.pal['text']};")
-        self._t = QTimer(self); self._t.timeout.connect(self._tick); self._t.start(250)
+        self._t = QTimer(self); self._t.timeout.connect(self._tick); self._t.start(250); gate(self, self._t)
         self._tick()
 
     def left(self):
@@ -320,7 +321,7 @@ class LevelCard(QWidget):
             self.pct.setText("…")                         # until the first real reading arrives
         self._external.connect(self._on_external)
         self._poll_ms = 700 if self.kind == "volume" else 1800
-        self._poll = QTimer(self); self._poll.timeout.connect(self._poll_now); self._poll.start(self._poll_ms)
+        self._poll = QTimer(self); self._poll.timeout.connect(self._poll_now); self._poll.start(self._poll_ms); gate(self, self._poll)
         QTimer.singleShot(60, self._poll_now)
 
     # -- display

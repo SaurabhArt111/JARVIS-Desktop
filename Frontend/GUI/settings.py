@@ -240,6 +240,8 @@ class SettingsPage(QWidget):
         self._add(c, self._text("Hotkey", "Talk hotkey", "A global shortcut that starts listening from anywhere.", ph="ctrl+alt+j", width=180))
         self._add(c, self._text("HotkeyType", "Type hotkey", "Opens the Dynamic Island text box.", ph="ctrl+alt+k", width=180))
         self._add(c, self._text("WeatherCity", "Default weather city", "Used when you just say “what's the weather”. Leave empty to auto-detect.", ph="Auto-detect"))
+        self._add(c, self._switch("StartWithWindows", "Start with Windows", "Jarvis launches by itself when you log in, quietly in the tray (no window, no greeting out loud), so the wake word works right away.", True))
+        self._add(c, self._switch("EcoMode", "Save power and RAM", "While no Jarvis window is open and nothing is happening, Jarvis runs on the efficient cores and gives unused memory back to Windows. It is at full speed the moment you talk or open a window.", True))
         self._add(c, self._switch("StartMinimized", "Start in the tray", "Launch quietly without opening this window.", False))
         self._add(c, self._switch("GreetOnStart", "Greet me when Jarvis starts", "A hello that matches the time of day - “Good morning, sir”, or “You're up late” after midnight - plus a note of today's reminders.", True))
         self._add(c, self._switch("SpeakGreeting", "Speak the greeting", "Say the greeting out loud. (It stays silent when Jarvis starts in the tray.)", True))

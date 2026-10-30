@@ -3,6 +3,40 @@
 Calm light/dark interface, a Siri-style **Dynamic Island**, voice + text control, multi-display window management,
 cloud **and local** AI with automatic fallback. Windows 10/11 is the primary target.
 
+## What's new in v4.3 (data that stays, security, temp clean-up, start with Windows, lighter)
+
+* **Taskbar island over a full-screen video or game.** The taskbar is hidden behind a full-screen window, so the island used to float a taskbar's height
+  above the bottom edge. It now drops to the very bottom of that display (also when the taskbar is auto-hidden or not there at all) and goes back to
+  standing on the taskbar when the full-screen window closes. Switch: `IslandFullscreenBottom`.
+* **Your data lives in `%LOCALAPPDATA%\Jarvis`** (settings `.env`, `Data\` with chats, notes, reminders, pictures, logs). A one-file `.exe` unpacks itself
+  into `%TEMP%\_MEIxxxx` and that folder is deleted when it closes - nothing of yours is kept there any more. On the first start the old `.env` and `Data/`
+  next to the program are **copied** over (never overwritten, nothing deleted at the old place). Afterwards you can delete the old `.env` from the project
+  folder - it still holds your keys in plain text. `JARVIS_HOME` (or `JARVIS_ENV` / `JARVIS_DATA`) overrides the place.
+* **Security.** API keys and tokens are sealed with Windows' own per-user encryption (DPAPI) inside `.env` (`dpapi:...`): a copy of the file on another
+  PC or account is useless, and keys from an older install are sealed on the first start. Keys are scrubbed from the log file and from error texts, the
+  settings file is not rewritten when nothing changed, terminals / Windows folder / Jarvis itself stay protected, and the no-delete rule below is unchanged.
+  Honest limit: DPAPI protects against other accounts and stolen copies of the file, not against malware already running as you.
+* **"Clear my temp files".** Say or type it ("clean the temp folder", "delete all temp files", "clear %temp%") and Jarvis empties `%TEMP%` /
+  `AppData\Local\Temp`, **leaving everything that is open or in use** (Windows refuses to delete those, and Jarvis never forces it or closes anything), files
+  younger than a minute, its own data folder and every `_MEI...` folder (a running one-file app lives there). Links are never followed. It only works when the
+  request is *only* about temp files - "delete temp files and my photos" is still refused. Code: `Backend/TempClean.py`.
+* **Start with Windows** (Settings > General, on by default; or say "start with Windows off"). One value in your own `Run` key - no admin rights, no scheduled
+  task. It starts `--startup`: waits for the desktop, goes straight to the tray (no window, no spoken greeting) and runs at a lower priority for the first
+  minute so logging in stays quick. It repairs itself if you move the folder. Respects Task Manager > Startup apps. Code: `Backend/Startup.py`.
+* **Lighter and smoother.** Animation timers stop while their page or window is hidden (no more 25 wake-ups a second for nothing); while no window is open and
+  nothing is happening Jarvis runs in Windows' efficiency mode (EcoQoS) and hands unused RAM back; fewer, cheaper garbage collections; the Whisper model no
+  longer takes every core; the island outline is not recalculated every frame. Switch: Settings > General > *Save power and RAM*. Code: `Backend/Eco.py`.
+  It is full speed again the instant you talk, type or open a window.
+
+* **Building the .exe:** run `build_exe.bat` (instead of auto-py-to-exe). It fixes `Isolated subprocess crashed while importing package 'openwakeword'`
+  (exit code 3221225477): PyInstaller imports all packages in one helper process and ONNX Runtime crashes it when loaded after Qt / scipy; the script makes the
+  helper load ONNX Runtime first, the same trick `main.py` uses. It does not pack `.env` (your keys would sit inside the .exe) - the .exe reads and writes
+  `%LOCALAPPDATA%\Jarvis` and, on the first start, copies a `.env` it finds next to it. Still using auto-py-to-exe? Run `set PYTHONPATH=<project>\tools\pyi_preload`
+  in the same terminal before starting it, and drop the `.env`, `Backend` and `tools` entries from "Additional files".
+
+Things I could not test here (no Windows in the sandbox): the real Win32 calls (fullscreen detection, EcoQoS, DPAPI, registry). They are small, wrapped in
+try/except and covered by tests with fakes. Exclusive-fullscreen games (not borderless) hide every overlay on some systems - that is a Windows limit.
+
 ## What's new in v4.2 (crash fixes + island polish)
 
 **Fixed**
@@ -204,12 +238,13 @@ full hardware report - screenshots (all displays / one display / one window / re
 isn't installed) - browser tasks open in the island with a countdown and a browser/app picker - reminders and timers are **spoken** - tooltips on every control.
 
 ## Safety - no deletion, by design
-Delete/erase/uninstall/wipe/clear requests are refused at three layers (your text, the AI's decision, no executor exists). New files never overwrite
+Delete/erase/uninstall/wipe/clear requests are refused at three layers (your text, the AI's decision, no executor exists). The one exception is the
+temp-file clean-up described in v4.3 (your own temp folder only, nothing in use, nothing forced). New files never overwrite
 old ones; closing an app only asks it to close; Lock and Sleep are the only power actions. Terminals, Jarvis itself and the Windows folder are
 protected (see *System protection* above). Resetting an orb / island option only changes that setting - never your content.
 
 ## Troubleshooting
-Logs: `Data/Logs/jarvis.log`; native crashes: `Data/Logs/crash.log`. PyAudio on Windows: `pip install pipwin && pipwin install pyaudio`.
+Logs: `%LOCALAPPDATA%\\Jarvis\\Data\\Logs\\jarvis.log`; native crashes: `...\\Data\\Logs\\crash.log`. PyAudio on Windows: `pip install pipwin && pipwin install pyaudio`.
 
 ## Optional packages
 * `winrt-*` (in requirements.txt): richer "now playing" (cover art, position, seek, real prev / next). Without them the title comes from window titles.
@@ -226,4 +261,5 @@ guarded and log instead of crashing if a Windows API refuses.
 ## Where things live
 `Backend/Agent.py` the loop - `Backend/Tools.py` the tools - `Backend/LLM.py` providers + tool calling - `Backend/Ducking.py` - `Backend/NowPlaying.py` -
 `Backend/ImageGeneration.py` - `Backend/Safety.py` - `Frontend/GUI/island.py` + `islandchat.py` + `islandwidgets.py` - `orbs.py` + `glass.py` + `orbopts.py` -
-`designer.py` (Customize cards) - `virtualchat.py` - `dotmatrix.py`.
+`designer.py` (Customize cards) - `virtualchat.py` - `dotmatrix.py` - `Backend/Secrets.py` (sealed keys) - `Backend/TempClean.py` - `Backend/Startup.py` -
+`Backend/Eco.py` + `Frontend/GUI/ecogov.py` + `idle.py` (power / RAM).

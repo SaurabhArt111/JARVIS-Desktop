@@ -276,7 +276,7 @@ class Engine(QObject):
         except Exception:
             log.exception("worker crashed on %r", text)
             self._set(IDLE)
-            self.assistantSaid.emit(Result.error("Something went wrong. The details are in Data/Logs/jarvis.log."))
+            self.assistantSaid.emit(Result.error("Something went wrong. The details are in the log: Data\\Logs\\jarvis.log inside the Jarvis data folder (%LOCALAPPDATA%\\Jarvis)."))
 
     def _handle(self, text, source):
         with self._active_lock:
@@ -334,7 +334,14 @@ class Engine(QObject):
         self.hub.pause(False)
         self.hub.arm_command(10.0)
 
+    def _clean_temp(self) -> Result:
+        from Backend import TempClean
+        self.thinkingText.emit("Cleaning temporary files…")
+        return TempClean.run()
+
     def _process(self, text) -> Result:
+        if Safety.is_temp_cleanup_request(text):                    # the one kind of clean-up that is allowed (user's temp folder only, nothing in use)
+            return self._clean_temp()
         if Safety.is_delete_request(text):
             return Result(Safety.refusal(text), ok=False, icon="shield-off", kind="blocked")
         if self.dialog.waiting():                                   # only the offline parser ever asks a pending question

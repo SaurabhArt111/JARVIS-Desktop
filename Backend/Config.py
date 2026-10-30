@@ -1,21 +1,96 @@
 # -*- coding: utf-8 -*-
-"""Central configuration: paths, .env access, logging.
+r"""Central configuration: paths, .env access, logging.
 
-Everything is resolved from the project root so the app works no matter which
-folder it is launched from.
+Program files (icons, graphics) are found relative to this project, so the app works no matter which folder it is launched from.
+YOUR files - settings (.env), chats, notes, reminders, pictures, logs - live in a per-user data folder that survives updates, restarts and (above all)
+packaging as an .exe, whose own folder is a temporary one that Windows clears:
+
+    Windows        %LOCALAPPDATA%\Jarvis        (C:\Users\<you>\AppData\Local\Jarvis)
+    other systems  the project folder (development), or ~/.local/share/Jarvis when frozen
+
+The first start after an upgrade copies the old `.env` and `Data/` next to the program into the new folder (copy only - nothing is removed).
+JARVIS_HOME / JARVIS_ENV / JARVIS_DATA override the places (portable installs, tests).
 """
 import logging
 import os
+import re
+import shutil
 import sys
+import threading
+import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from dotenv import dotenv_values, set_key
 
+from Backend import Secrets
+
 ROOT = Path(__file__).resolve().parent.parent
-# JARVIS_ENV / JARVIS_DATA let you keep settings and data somewhere else (portable installs, tests).
-ENV_PATH = Path(os.environ["JARVIS_ENV"]) if os.environ.get("JARVIS_ENV") else ROOT / ".env"
-DATA_DIR = Path(os.environ["JARVIS_DATA"]) if os.environ.get("JARVIS_DATA") else ROOT / "Data"
+FROZEN = bool(getattr(sys, "frozen", False))
+
+
+def app_home() -> Path:
+    """The folder that holds the user's settings and data."""
+    if os.environ.get("JARVIS_HOME"):
+        return Path(os.environ["JARVIS_HOME"])
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "Jarvis"
+    if FROZEN:
+        return Path.home() / ".local" / "share" / "Jarvis"
+    return ROOT
+
+
+APP_HOME = app_home()
+ENV_PATH = Path(os.environ["JARVIS_ENV"]) if os.environ.get("JARVIS_ENV") else APP_HOME / ".env"
+DATA_DIR = Path(os.environ["JARVIS_DATA"]) if os.environ.get("JARVIS_DATA") else APP_HOME / "Data"
+
+
+def legacy_locations():
+    """Where an older version kept its files: next to the program (and, for an .exe, next to the .exe itself)."""
+    bases = [ROOT]
+    if FROZEN:
+        bases.append(Path(sys.executable).resolve().parent)
+    return [b for b in bases if b.resolve() != APP_HOME.resolve()]
+
+
+def migrate_legacy(env_path: Path = None, data_dir: Path = None, sources=None) -> list:
+    """Copy the old .env and Data/ into the new folder once. Existing files in the new folder are never overwritten; nothing is deleted at the source.
+    Returns what was copied (for the log)."""
+    env_path, data_dir = env_path or ENV_PATH, data_dir or DATA_DIR
+    done = []
+    marker = data_dir / ".migrated"
+    for base in (sources if sources is not None else legacy_locations()):
+        try:
+            old_env, old_data = base / ".env", base / "Data"
+            if old_env.is_file() and not env_path.exists():
+                env_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(old_env, env_path)
+                done.append(str(old_env))
+            if old_data.is_dir() and not marker.exists():
+                for src in old_data.rglob("*"):
+                    rel = src.relative_to(old_data)
+                    if not src.is_file() or rel.parts[0] in ("Logs", "Sound") or src.name.endswith(".lock"):
+                        continue                                           # logs / generated speech are not worth carrying over
+                    dst = data_dir / rel
+                    if not dst.exists():
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, dst)
+                done.append(str(old_data))
+                data_dir.mkdir(parents=True, exist_ok=True)
+                marker.write_text(f"copied from {old_data}\n", encoding="utf-8")
+        except Exception:
+            pass
+    return done
+
+
+if not os.environ.get("JARVIS_ENV") and not os.environ.get("JARVIS_DATA"):
+    try:
+        _moved = migrate_legacy()
+    except Exception:
+        _moved = []
+else:
+    _moved = []
 CHATLOG_PATH = DATA_DIR / "ChatLog" / "ChatLog.json"
 NOTES_DIR = DATA_DIR / "Notes"
 CONTENT_DIR = DATA_DIR / "Content"
@@ -66,6 +141,8 @@ DEFAULTS = {
     "FontSize": "Medium",
     "WeatherCity": "",
     "StartMinimized": "Off",
+    "EcoMode": "On",                # save power and RAM while Jarvis is in the background (EcoQoS, memory trim) - Backend/Eco.py
+    "StartWithWindows": "On",       # start Jarvis (quietly, in the tray) when you log in to Windows - see Backend/Startup.py
     "GreetOnStart": "On",           # a time-of-day hello when Jarvis starts ("Good morning, sir")
     "SpeakGreeting": "On",          # ... spoken out loud (never when started hidden in the tray)
     "AppIcon": "Orb",               # Orb (follows the Home orb) | Glass | Reactor | Particles | Aura | Custom
@@ -101,6 +178,7 @@ DEFAULTS = {
     "WakeSensitivity": "medium",    # low | medium | high - how readily the wake word fires
     "IslandStreamSync": "On",       # video on the island's display: the island becomes the StreamSync bar (Pill, Notch and Taskbar)
     "IslandTaskbarSync": "On",      # Taskbar shape: take the colour / transparency of the Windows taskbar so the island blends into it
+    "IslandFullscreenBottom": "On", # Taskbar shape: while a video / game is full screen, sit at the very bottom of the display (the taskbar is hidden then)
     "IslandStreamFullscreenOnly": "Off",   # ... only when that video is full screen (a video in a normal window leaves the island alone)
     "IslandWidgetsOnAsk": "On",     # weather / system / reminders / music answers appear as island widgets
 
@@ -118,6 +196,20 @@ DEFAULTS = {
 _logger = None
 
 
+class _Redact(logging.Filter):
+    """No key or token ever reaches the log file (an error text from a web service can contain the request URL, headers ...)."""
+
+    def filter(self, record):
+        try:
+            msg = record.getMessage()
+            red = Secrets.redact(msg, _secret_values())
+            if red != msg:
+                record.msg, record.args = red, ()
+        except Exception:
+            pass
+        return True
+
+
 def get_logger() -> logging.Logger:
     global _logger
     if _logger:
@@ -130,11 +222,13 @@ def get_logger() -> logging.Logger:
             fh = RotatingFileHandler(LOG_DIR / "jarvis.log", maxBytes=1_000_000,
                                      backupCount=3, encoding="utf-8")
             fh.setFormatter(fmt)
+            fh.addFilter(_Redact())
             log.addHandler(fh)
         except Exception:
             pass
         sh = logging.StreamHandler(sys.stderr)
         sh.setFormatter(fmt)
+        sh.addFilter(_Redact())
         log.addHandler(sh)
     _logger = log
     return log
@@ -142,24 +236,37 @@ def get_logger() -> logging.Logger:
 
 log = get_logger()
 
-_cache = {"mtime": None, "values": {}}
+_cache = {"mtime": None, "values": {}, "checked": 0.0, "raw": set()}
+_lock = threading.RLock()
+RECHECK_S = 0.5                       # the settings file is looked at (a system call) at most twice a second - get() is called from paint code
+
+
+def _secret_values():
+    return [v for k, v in _cache["values"].items() if Secrets.is_secret_name(k) and isinstance(v, str) and len(v) >= 8]
 
 
 def load() -> dict:
-    """Return merged settings (defaults < .env). Re-read when the file changes."""
-    try:
-        mtime = ENV_PATH.stat().st_mtime if ENV_PATH.exists() else None
-    except OSError:
-        mtime = None
-    if mtime != _cache["mtime"] or not _cache["values"]:
-        raw = dotenv_values(ENV_PATH) if ENV_PATH.exists() else {}
-        merged = dict(DEFAULTS)
-        merged.update({k: v for k, v in raw.items() if v not in (None, "")})
-        # keep keys that are intentionally blank (API keys etc.)
-        for k, v in raw.items():
-            merged.setdefault(k, v or "")
-        _cache["values"], _cache["mtime"] = merged, mtime
-    return _cache["values"]
+    """Return merged settings (defaults < .env). Re-read when the file changes. Secrets are opened here (they are sealed on disk)."""
+    with _lock:
+        now = time.monotonic()
+        if _cache["values"] and now - _cache["checked"] < RECHECK_S:
+            return _cache["values"]
+        _cache["checked"] = now
+        try:
+            mtime = ENV_PATH.stat().st_mtime if ENV_PATH.exists() else None
+        except OSError:
+            mtime = None
+        if mtime != _cache["mtime"] or not _cache["values"]:
+            raw = dotenv_values(ENV_PATH) if ENV_PATH.exists() else {}
+            raw = {k: (Secrets.unprotect(v) if Secrets.is_sealed(v) else v) for k, v in raw.items()}
+            merged = dict(DEFAULTS)
+            merged.update({k: v for k, v in raw.items() if v not in (None, "")})
+            # keep keys that are intentionally blank (API keys etc.)
+            for k, v in raw.items():
+                merged.setdefault(k, v or "")
+            _cache["values"], _cache["mtime"], _cache["raw"] = merged, mtime, set(raw)
+            _cache["plain"] = {k: v for k, v in raw.items() if v}
+        return _cache["values"]
 
 
 def get(key: str, default: str = "") -> str:
@@ -173,12 +280,39 @@ def flag(key: str, default: bool = True) -> bool:
 
 
 def save(updates: dict) -> None:
-    """Write values into .env (creating it if needed). Existing keys are kept."""
-    if not ENV_PATH.exists():
-        ENV_PATH.write_text("", encoding="utf-8")
-    for k, v in updates.items():
-        set_key(str(ENV_PATH), k, "" if v is None else str(v), quote_mode="never")
-    _cache["mtime"] = None  # force reload
+    """Write values into .env (creating it if needed). Existing keys are kept; values that did not change are not rewritten; secrets are sealed."""
+    with _lock:
+        cur = load()
+        if not ENV_PATH.exists():
+            ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
+            ENV_PATH.write_text("", encoding="utf-8")
+        for k, v in updates.items():
+            val = "" if v is None else str(v)
+            if k in _cache["raw"] and str(cur.get(k, "")) == val:
+                continue
+            set_key(str(ENV_PATH), k, Secrets.protect(val) if Secrets.is_secret_name(k) else val, quote_mode="never")
+        _cache["mtime"] = None            # force a reload
+        _cache["checked"] = 0.0
+
+
+def seal_secrets() -> int:
+    """Seal any plain-text secret that is still in the settings file (first start after an upgrade). Returns how many were sealed."""
+    if not Secrets.IS_WIN or not ENV_PATH.exists():
+        return 0
+    n = 0
+    try:
+        with _lock:
+            for k, v in dotenv_values(ENV_PATH).items():
+                if v and Secrets.is_secret_name(k) and not Secrets.is_sealed(v):
+                    sealed = Secrets.protect(v)
+                    if sealed != v:
+                        set_key(str(ENV_PATH), k, sealed, quote_mode="never")
+                        n += 1
+            _cache["mtime"] = None
+            _cache["checked"] = 0.0
+    except Exception:
+        log.debug("could not seal secrets", exc_info=True)
+    return n
 
 
 def username() -> str:
@@ -195,3 +329,9 @@ def wake_words() -> list:
     if n and n not in words:
         words.append(n)
     return words
+
+
+if _moved:
+    log.info("Copied your settings and data from %s into %s", ", ".join(_moved), APP_HOME)
+if seal_secrets():
+    log.info("API keys in the settings file are now sealed with your Windows account")

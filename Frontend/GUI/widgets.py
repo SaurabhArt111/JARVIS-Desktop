@@ -7,6 +7,7 @@ from PyQt5.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSiz
 from PyQt5.QtGui import (QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient)
 from PyQt5.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
+from .idle import gate
 from . import icons, theme
 from .theme import col
 
@@ -199,7 +200,7 @@ class Gauge(QWidget):
         self.value, self._shown, self.sub, self.na = 0.0, 0.0, "", False
         self.compact = False
         self.setMinimumSize(70, 84)
-        self._t = QTimer(self); self._t.timeout.connect(self._anim); self._t.start(40)
+        self._t = QTimer(self); self._t.timeout.connect(self._anim); self._t.start(40); gate(self, self._t)
 
     def set_value(self, v, sub=""):
         self.na = v is None
@@ -272,7 +273,7 @@ class Waveform(QWidget):
         self._v = [0.1] * bars
         self._t = 0.0
         self.setFixedWidth(bars * (bar_w + gap))
-        self._timer = QTimer(self); self._timer.timeout.connect(self._tick); self._timer.start(40)
+        self._timer = QTimer(self); self._timer.timeout.connect(self._tick); self._timer.start(40); gate(self, self._timer)
 
     def _tick(self):
         if not self.isVisible():

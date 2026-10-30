@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """JARVIS / NULL - voice & text desktop assistant.
 
-Run:  python main.py          (add --hidden to start in the tray)
+Run:  python main.py          (add --hidden to start in the tray; --startup is what the "start with Windows" entry uses)
 
 Crash protection: every error is logged (Data/Logs/jarvis.log), native crashes are captured (Data/Logs/crash.log),
 slots/threads can't take the app down, only one copy runs at a time, and run_jarvis.bat restarts after a hard crash.
@@ -54,6 +54,18 @@ if sys.platform == "win32":
         ComSafe.install()
     except Exception:
         log.exception("Could not install the COM safety layer")
+
+STARTUP = "--startup" in sys.argv                # started by Windows at login: quiet, in the tray, easy on the machine
+HIDDEN = STARTUP or "--hidden" in sys.argv
+
+
+def _start_hidden() -> bool:
+    return HIDDEN or Config.flag("StartMinimized", False)
+
+
+if STARTUP:
+    from Backend import Startup
+    Startup.wait_for_desktop()                   # the Run entry fires before the desktop exists: wait for the taskbar (windowless, nobody sees it)
 
 from PyQt5.QtCore import QObject, Qt, QTimer
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
@@ -143,9 +155,11 @@ class Runtime(QObject):
         self._apply_icon()
         self._register_hotkeys()
         e.start_audio()                               # the AudioHub owns the microphone from here on
-        if not ("--hidden" in sys.argv or Config.flag("StartMinimized", False)):
+        if not _start_hidden():
             self.win.show()
         QTimer.singleShot(1500, self._greet)
+        QTimer.singleShot(4000, self._sync_startup)
+        QTimer.singleShot(6000, self._eco_start)
 
     # ----------------------------------------------------------- tray
     def _apply_icon(self):
@@ -199,6 +213,33 @@ class Runtime(QObject):
         self.win.home.set_hint()
         self._apply_icon()                              # the accent colour may have changed
         self._register_hotkeys()
+        self._sync_startup()
+
+    def _eco_start(self):
+        """Low power / low RAM when nothing is going on (Backend/Eco.py). Lowered priority for the first minute after login."""
+        try:
+            from Backend import Eco
+            from Frontend.GUI.ecogov import EcoGovernor
+            if STARTUP:
+                Eco.gentle_start(60)
+            e, w, i = self.engine, self.win, self.island
+            self.eco = EcoGovernor(lambda: w.isVisible() and not w.isMinimized(),
+                                   lambda: i.isVisible() and i.mode not in ("hidden", "idle"),
+                                   lambda: e.state != "idle", parent=self)
+            e.stateChanged.connect(self.eco.wake)
+            e.userSaid.connect(self.eco.wake)
+            e.notify.connect(self.eco.wake)
+            self.eco.start()
+        except Exception:
+            log.exception("could not start the power saver")
+
+    def _sync_startup(self):
+        """Make the Windows login entry agree with the "Start with Windows" switch."""
+        try:
+            from Backend import Startup
+            Startup.sync()
+        except Exception:
+            log.exception("could not update the start-with-Windows entry")
 
     def _register_hotkeys(self):
         try:
@@ -223,7 +264,7 @@ class Runtime(QObject):
     def _greet(self):
         """Hello by the clock. Silent (but still shown) when Jarvis starts hidden in the tray, so it never talks at you at login."""
         if Config.flag("GreetOnStart", True):
-            hidden = "--hidden" in sys.argv or Config.flag("StartMinimized", False)
+            hidden = _start_hidden()
             self.engine.greet(speak=Config.flag("SpeakGreeting", True) and not hidden)
         if not self.engine.ai_ready():
             QTimer.singleShot(2500, lambda: self.engine.notify.emit("warn", "AI not set up", "Open Settings > AI and add a free Groq or Cohere key, or set up local AI. Everything else works now."))
@@ -269,7 +310,7 @@ def main():
         rt = Runtime(app)
     except Exception as e:
         log.exception("startup failed")
-        QMessageBox.critical(None, "Jarvis could not start", f"{e}\n\nDetails are in Data/Logs/jarvis.log")
+        QMessageBox.critical(None, "Jarvis could not start", f"{e}\n\nDetails are in the log:\n{Config.DATA_DIR / 'Logs' / 'jarvis.log'}")
         return 1
 
     def _on_connection():

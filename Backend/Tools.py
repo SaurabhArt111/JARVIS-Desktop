@@ -577,6 +577,10 @@ def t_system(args, ctx) -> Outcome:
         return Outcome(ok, msg, Result(msg, ok=ok, icon=icon_for[kind], card={"type": "level", "kind": kind, "label": kind.title(), "value": v if v is not None else 50, "icon": icon_for[kind]} if ok else None))
     if act in ("show_desktop", "next_window", "next_desktop", "previous_desktop"):
         return t_window({"action": act}, ctx)
+    if act in ("clean_temp", "clear_temp", "temp_files", "clean_temp_files", "clear_temp_files", "cleanup"):
+        from Backend import TempClean
+        r = TempClean.run()
+        return Outcome(r.ok, r.text, r)
     if act == "type":                                             # kept for compatibility with the keyboard tool
         return t_keyboard({"action": "type", "text": val}, ctx)
     fn = _SYS_CMDS.get(act)
@@ -742,6 +746,10 @@ def t_jarvis(args, ctx) -> Outcome:
             return _fail("AI mode can be auto, cloud or local.", "cpu")
         Config.save({"AIMode": mode})
         return Outcome(True, f"AI mode is now {mode}.", Result(f"AI mode: {mode}.", icon="cpu"))
+    if act in ("startup_on", "startup_off", "start_with_windows_on", "start_with_windows_off"):
+        from Backend import Startup
+        ok, msg = Startup.set_enabled(act.endswith("_on"))
+        return Outcome(ok, msg, Result(msg, ok=ok, icon="zap"))
     if act == "show_widget":
         w = {"music": "music", "song": "music", "player": "music", "reminders": "calendar", "calendar": "calendar", "system": "system", "hardware": "system",
              "weather": "weather"}.get(val)
@@ -779,7 +787,7 @@ SCHEMAS = [
         "app": _s("Target app"), "app2": _s("Second app (side_by_side)"), "position": _s("For snap"), "display": _s("Display number")}, ["action"]),
     _t("system", "PC controls. volume_set/volume_up/volume_down/volume_get/mute/unmute; brightness_set/up/down; screenshot (value: display 2 | window name); lock; sleep; "
        "stats (CPU/RAM/GPU/network - use for 'tell me about my PC'/'how is my system'); specs (hardware details); battery; network; clipboard; open_settings (value: wifi, "
-       "bluetooth, display, sound ...); open_folder (downloads, documents ...); screen_off.",
+       "bluetooth, display, sound ...); open_folder (downloads, documents ...); screen_off; clean_temp (empties the user's %TEMP% folder, leaving files that are in use).",
        {"action": _s("e.g. volume_set, mute, brightness_up, screenshot, stats, specs, lock"), "value": _s("Number 0-100, display/window, settings page or folder")}, ["action"]),
     _t("reminder", "Reminders & alarms. add (text, when); list (filters: day today|tomorrow|YYYY-MM-DD|all, time HH:MM, query, include_done) - use list to check "
        "whether a reminder exists at a time; update (id or query; new when and/or text); done; cancel. Times: ISO like 2026-10-16T15:30 or plain words like '5 pm'.",
@@ -808,8 +816,8 @@ SCHEMAS = [
        {"action": _s("type | press | hotkey | scroll"), "text": _s("Text, key (enter, f5), shortcut (ctrl+t) or up/down")}, ["action"]),
     _t("calculate", "Exact arithmetic. Use for any maths with numbers.", {"expression": _s("e.g. 15% of 240, (12+5)*3")}, ["expression"]),
     _t("jarvis", "Control Jarvis itself: goto_page (home, chat, displays, device, commands, customize, settings); mic_on/mic_off; mute_voice/unmute_voice; "
-       "ai_mode (auto|cloud|local); show_widget (music, calendar, system, weather) to display a widget on the island.",
-       {"action": _s("goto_page | mic_on | mic_off | mute_voice | unmute_voice | ai_mode | show_widget"), "value": _s("Page, mode or widget name")}, ["action"]),
+       "ai_mode (auto|cloud|local); startup_on/startup_off (start Jarvis with Windows); show_widget (music, calendar, system, weather) to display a widget on the island.",
+       {"action": _s("goto_page | mic_on | mic_off | mute_voice | unmute_voice | ai_mode | startup_on | startup_off | show_widget"), "value": _s("Page, mode or widget name")}, ["action"]),
 ]
 
 HANDLERS = {"open": t_open, "close": t_close, "play": t_play, "media": t_media, "window": t_window, "system": t_system, "reminder": t_reminder, "note": t_note,

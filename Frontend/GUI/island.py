@@ -64,10 +64,14 @@ def pick_monitor(monitors, pref, cursor):
     return next((m for m in monitors if m.primary), monitors[0])
 
 
-def window_origin(bottom, mon, win_w, win_h, overlap=TASKBAR_OVERLAP):
+def window_origin(bottom, mon, win_w, win_h, overlap=TASKBAR_OVERLAP, fullscreen=False):
     """Top-left of the island window in PHYSICAL pixels (the unit Windows places windows in, whatever Qt's scaling thinks).
     Top-anchored (Pill / Notch): centred on the display, flush with its top edge. Bottom-anchored (Taskbar): the window's bottom edge sits on the top
-    of the taskbar - the bottom of the work area - sunk `overlap` px into it so the two touch. `mon` has x, y, w, h and the work area wx, wy, ww, wh."""
+    of the taskbar - the bottom of the work area - sunk `overlap` px into it so the two touch. `mon` has x, y, w, h and the work area wx, wy, ww, wh.
+    `fullscreen`: a video / game fills this display, so the taskbar is hidden behind it (its place in the work area is still reserved): the Taskbar island
+    then goes to the very bottom of the display instead of floating a taskbar's height above it."""
+    if bottom and fullscreen:
+        return mon.x + (mon.w - win_w) // 2, mon.y + mon.h - win_h
     if bottom:
         work_bottom = mon.wy + mon.wh
         sink = overlap if work_bottom < mon.y + mon.h else 0              # a taskbar really is there (not hidden / on another edge)
@@ -118,6 +122,7 @@ class DynamicIsland(QWidget):
         self._placed = None                               # whether the window was last placed standing on the taskbar
         self._tb = None                                   # how the Windows taskbar looks right now (Taskbar shape: the island blends into it)
         self._tb_key = None
+        self._fs = False                                  # a full-screen video / game fills the island's display: no taskbar to stand on or blend with
         self._tb_probe = None                             # (x, y) in physical pixels just inside the taskbar's top edge, where its colour is read
         self._track = None
         self._beat = islandwidgets.BeatModel(38)
@@ -263,12 +268,12 @@ class DynamicIsland(QWidget):
                 rect = WC.window_rect(hwnd)
                 if rect is None:
                     return False
-                x, y = window_origin(self._bottom_anchored(), mon, rect[2] - rect[0], rect[3] - rect[1])
+                x, y = window_origin(self._bottom_anchored(), mon, rect[2] - rect[0], rect[3] - rect[1], fullscreen=self._fullscreen_on(mon))
                 if (rect[0], rect[1]) == (x, y):
                     break
                 WC.move_window(hwnd, x, y, topmost=Config.flag("IslandOverFullscreen", True))
             rect = WC.window_rect(hwnd)
-            if self._bottom_anchored() and rect and mon.wy + mon.wh < mon.y + mon.h:       # a visible taskbar: read its colour just inside its top edge
+            if self._bottom_anchored() and rect and not self._fs and mon.wy + mon.wh < mon.y + mon.h:     # a visible taskbar: read its colour just inside its top edge
                 self._tb_probe = ((rect[0] + rect[2]) // 2, mon.wy + mon.wh + 7)
             else:
                 self._tb_probe = None
@@ -314,15 +319,31 @@ class DynamicIsland(QWidget):
             rect = WC.window_rect(hwnd)
             if rect is None:
                 return
-            x, y = window_origin(self._bottom_anchored(), mon, rect[2] - rect[0], rect[3] - rect[1])
-            if abs(rect[0] - x) > 1 or abs(rect[1] - y) > 1:
+            was = self._fs
+            x, y = window_origin(self._bottom_anchored(), mon, rect[2] - rect[0], rect[3] - rect[1], fullscreen=self._fullscreen_on(mon))
+            if abs(rect[0] - x) > 1 or abs(rect[1] - y) > 1 or was != self._fs:
                 self._place_native(mon)
+                self.update()
         except Exception:
             pass
 
+    def _fullscreen_on(self, mon):
+        """Is a full-screen video / game in front on display `mon`? Remembered in self._fs. Only the Taskbar island cares (it then drops to the very
+        bottom of the display), so the other shapes skip the lookup."""
+        if self._shape != "Taskbar" or not Config.flag("IslandFullscreenBottom", True):
+            self._fs = False
+            return False
+        try:
+            from Backend import WindowControl as WC
+            f = WC.foreground_fullscreen()
+            self._fs = bool(f is not None and f.index == mon.index)
+        except Exception:
+            self._fs = False
+        return self._fs
+
     def _tb_on(self):
-        """The taskbar style to blend with (Taskbar shape, 'match the taskbar' on), or None."""
-        return self._tb if (self._shape == "Taskbar" and self._tb is not None and Config.flag("IslandTaskbarSync", True)) else None
+        """The taskbar style to blend with (Taskbar shape, 'match the taskbar' on, and a taskbar actually visible), or None."""
+        return self._tb if (self._shape == "Taskbar" and not self._fs and self._tb is not None and Config.flag("IslandTaskbarSync", True)) else None
 
     def _pal(self):
         pal = theme.island_pal()

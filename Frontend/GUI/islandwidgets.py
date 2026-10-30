@@ -18,6 +18,7 @@ import time
 from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PyQt5.QtWidgets import QSizePolicy, QWidget
+from .idle import gate
 
 from . import icons, theme
 
@@ -173,7 +174,7 @@ class MusicPanel(Panel):
         self.wave.setGeometry(330, 26, 140, 56)
         self.wave.color2 = QColor(self.accent).lighter(135)
         self._set_from_card(card or {})
-        self._timer = QTimer(self); self._timer.timeout.connect(self._tick); self._timer.start(40)
+        self._timer = QTimer(self); self._timer.timeout.connect(self._tick); self._timer.start(40); gate(self, self._timer)
         self.setMouseTracking(True)
         threading.Thread(target=self._read_volume, daemon=True).start()
 
@@ -421,7 +422,7 @@ class SystemPanel(Panel):
         self.d = {"cpu": c.get("cpu", 0), "ram": c.get("ram", 0), "ram_used": c.get("ram_used", 0), "ram_total": c.get("ram_total", 0),
                   "disk": c.get("disk", 0), "gpu": c.get("gpu"), "up": c.get("up", 0), "down": c.get("down", 0)}
         self._net = None
-        self._timer = QTimer(self); self._timer.timeout.connect(self._sample); self._timer.start(1000)
+        self._timer = QTimer(self); self._timer.timeout.connect(self._sample); self._timer.start(1000); gate(self, self._timer)
         QTimer.singleShot(60, self._sample)
 
     def _sample(self):
@@ -559,7 +560,7 @@ class StreamPanel(Panel):
         self._muted = False
         self._smtc = False
         self.setMouseTracking(True)
-        self._timer = QTimer(self); self._timer.timeout.connect(self.update); self._timer.start(500)
+        self._timer = QTimer(self); self._timer.timeout.connect(self.update); self._timer.start(500); gate(self, self._timer)
         threading.Thread(target=self._read_system, daemon=True).start()
 
     def _read_system(self):

@@ -12,6 +12,7 @@
 * "paused" (while Jarvis is thinking/speaking) is a flag: audio is read but ignored, so Jarvis never hears itself.
 """
 import collections
+import os
 import threading
 import time
 
@@ -163,7 +164,8 @@ def transcribe(pcm: bytes) -> str:
         try:
             if _whisper is None:
                 from faster_whisper import WhisperModel
-                _whisper = WhisperModel(Config.get("WhisperModel", "base.en"), device="cpu", compute_type="int8")
+                _whisper = WhisperModel(Config.get("WhisperModel", "base.en"), device="cpu", compute_type="int8",
+                                        cpu_threads=max(2, min(4, (os.cpu_count() or 4) // 2)), num_workers=1)      # never grab every core
             audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
             segs, _ = _whisper.transcribe(audio, language="en", beam_size=1, vad_filter=False)
             Health.ok("stt")
@@ -277,7 +279,7 @@ class AudioHub:
         backoff = 2.0
         while not self._stop.is_set():
             if not self.enabled:
-                time.sleep(0.15)
+                time.sleep(0.4)                              # microphone off: wake up rarely
                 continue
             src = None
             try:

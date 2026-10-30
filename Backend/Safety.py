@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Safety layer: this assistant can NOT delete anything.
+"""Safety layer: this assistant can NOT delete anything - with ONE narrow exception, "clean my temp files" (see TempClean.py): it only touches
+the user's own %TEMP% folder, never forces anything that is open or in use, and a request that names anything else is refused as usual.
 
 Two independent guards:
  1. `is_delete_request(text)`  - catches user requests (typed or spoken).
@@ -38,6 +39,15 @@ def is_delete_request(text: str) -> bool:
     if _ALLOW.search(t):
         return False
     return bool(_SOFT_RE.search(t))
+
+
+def is_temp_cleanup_request(text: str) -> bool:
+    """The one deletion request that is allowed: a request that is ONLY about the temporary files (checked strictly in TempClean)."""
+    try:
+        from Backend import TempClean
+        return TempClean.is_temp_cleanup_request(text)
+    except Exception:
+        return False
 
 
 def is_blocked_command(cmd: str) -> bool:

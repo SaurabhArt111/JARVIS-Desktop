@@ -278,7 +278,12 @@ def create_shortcut():
             "while(Test-Path $p){$p=Join-Path $d ('Jarvis ('+$i+').lnk'); $i++};"
             "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($p);"
             "$s.TargetPath=$args[0]; $s.Arguments='\"'+$args[1]+'\"'; $s.WorkingDirectory=$args[2]; $s.IconLocation=$args[3]; $s.Description='Jarvis assistant'; $s.Save(); Write-Output $p")
-        r = subprocess.run(["powershell", "-NoProfile", "-Command", script, str(target), str(ROOT / "main.py"), str(ROOT), str(ico)],
+        if getattr(sys, "frozen", False):                            # the one-file .exe: the shortcut starts the .exe itself, no script argument
+            target, arg, work = Path(sys.executable), "-", Path(sys.executable).parent      # "-": an empty argument would be dropped by PowerShell
+            script = script.replace("$s.Arguments='\"'+$args[1]+'\"';", "")
+        else:
+            arg, work = str(ROOT / "main.py"), ROOT
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", script, str(target), arg, str(work), str(ico)],
                            capture_output=True, text=True, timeout=25, creationflags=0x08000000)
         if r.returncode == 0 and r.stdout.strip():
             return True, f"Shortcut created: {r.stdout.strip()}"

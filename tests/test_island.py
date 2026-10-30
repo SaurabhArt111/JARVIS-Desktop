@@ -454,6 +454,42 @@ def test_the_taskbar_island_sits_exactly_on_top_of_the_taskbar():
     assert y + 760 == 1080
 
 
+def test_a_fullscreen_video_or_game_drops_the_taskbar_island_to_the_very_bottom():
+    from Frontend.GUI.island import window_origin
+    a = _M(1, 0, 0, 1920, 1080, 1040, primary=True)                        # the taskbar is still "reserved" in the work area, but hidden behind the video
+    x, y = window_origin(True, a, 700, 760, fullscreen=True)
+    assert y + 760 == 1080 and x == (1920 - 700) // 2                      # flush with the bottom of the display, not 40 px above it
+    b = _M(2, 1920, 0, 2560, 1440, 1392)
+    assert window_origin(True, b, 1050, 1140, fullscreen=True) == (1920 + (2560 - 1050) // 2, 1440 - 1140)
+    assert window_origin(True, a, 700, 760)[1] + 760 == 1040 + 2           # without a full-screen window it still stands on the taskbar
+    assert window_origin(False, a, 700, 760, fullscreen=True) == (610, 0)  # top shapes do not care
+
+
+def test_covers_monitor_tells_fullscreen_from_maximised():
+    from Backend.WindowControl import covers_monitor
+    a = _M(1, 0, 0, 1920, 1080, 1040)
+    assert covers_monitor((0, 0, 1920, 1080), a)
+    assert covers_monitor((-1, -1, 1921, 1081), a)                         # borderless games overshoot by a pixel
+    assert not covers_monitor((0, 0, 1920, 1040), a)                       # maximised: the taskbar is still showing
+    assert not covers_monitor((100, 100, 1500, 900), a)
+
+
+def test_the_island_follows_the_fullscreen_state(isl, monkeypatch):
+    """_fullscreen_on only reacts for the Taskbar shape on the display that is actually full screen, and respects the switch."""
+    w, _eng = isl
+    from Backend import WindowControl as WC
+    mon = _M(1, 0, 0, 1920, 1080, 1040, primary=True)
+    monkeypatch.setattr(WC, "foreground_fullscreen", lambda monitors=None: mon, raising=False)
+    w._shape = "Pill"
+    assert w._fullscreen_on(mon) is False
+    w._shape = "Taskbar"
+    assert w._fullscreen_on(mon) is True and w._fs and w._tb_on() is None   # no taskbar to blend with any more
+    assert w._fullscreen_on(_M(2, 1920, 0, 1920, 1080, 1040)) is False      # the video is on another display
+    real = Config.flag
+    monkeypatch.setattr(Config, "flag", lambda k, d=False: False if k == "IslandFullscreenBottom" else real(k, d))
+    assert w._fullscreen_on(mon) is False
+
+
 def test_the_top_shapes_hang_from_the_top_edge_of_their_display():
     from Frontend.GUI.island import window_origin
     b = _M(2, 1920, 0, 2560, 1440, 1392)
