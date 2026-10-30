@@ -6,28 +6,35 @@ from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradient
 from PyQt5.QtWidgets import (QAbstractButton, QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QSizeGrip,
                              QStackedWidget, QVBoxLayout, QWidget)
 
-from Backend import Config, Health, LLM
-from . import icons, theme
-from .chat import ToastHost
-from .chatpage import ChatPage
-from .control import ControlPage
-from .device import DevicePage
-from .customize import CustomizePage
-from .home import HomePage
-from .settings import SettingsPage
-from .skills import SkillsPage
-from .widgets import IconButton, NavButton, Pill
-from .idle import gate
+from Backend.core import Config, Health
+from Backend.addons import Features
+from Backend.ai import LLM
+from Frontend.GUI import icons, theme
+from Frontend.GUI.pages.chat import ToastHost
+from Frontend.GUI.pages.chatpage import ChatPage
+from Frontend.GUI.pages.control import ControlPage
+from Frontend.GUI.pages.device import DevicePage
+from Frontend.GUI.pages.customize import CustomizePage
+from Frontend.GUI.pages.home import HomePage
+from Frontend.GUI.pages.localai import LocalAIPage
+from Frontend.GUI.pages.productivity import ProductivityPage
+from Frontend.GUI.pages.settings import SettingsPage
+from Frontend.GUI.pages.skills import SkillsPage
+from Frontend.GUI.widgets import IconButton, NavButton, Pill
+from Frontend.GUI.idle import gate
 
 PAGES = [("home", "Home", "home", "Home\nYour dashboard: system status, quick actions and activity."),
          ("chat", "Chat", "message-circle", "Chat\nTalk or type to Jarvis and see the whole conversation."),
+         ("productivity", "Planner", "check-square", "Productivity\nTasks, reminders, notes, timers and your schedule - view, edit and delete them."),
+         ("localai", "Local AI", "zap", "Local AI & add-ons\nJarvis' own offline AI, speech recognition and everything it downloads - install, update or remove."),
          ("control", "Displays", "monitor", "Displays & windows\nSee every window on every display. Drag to move, click to control."),
          ("device", "Device", "cpu", "Device\nYour computer's full configuration."),
          ("skills", "Commands", "grid", "Commands\nEverything Jarvis can do - click to try it."),
          ("customize", "Customize", "sliders", "Customize\nPick your Home orb and the Dynamic Island look."),
          ("settings", "Settings", "settings", "Settings\nAI, voice, microphone, island, browser and theme.")]
 
-SETTINGS_I = [p[0] for p in PAGES].index("settings")
+KEYS = [p[0] for p in PAGES]
+SETTINGS_I = KEYS.index("settings")
 
 
 class Backdrop(QWidget):
@@ -117,7 +124,7 @@ class TitleBar(QWidget):
         self.refresh()
 
     def refresh(self):
-        from . import appicon
+        from Frontend.GUI import appicon
         self.logo.setPixmap(appicon.pixmap(26))
         self.name.setText(Config.assistant_name())
         self.name.setStyleSheet(f"color:{theme.C['text']};")
@@ -149,6 +156,7 @@ class MainWindow(QMainWindow):
     settingsApplied = pyqtSignal()
     islandToggled = pyqtSignal(bool)
     iconChanged = pyqtSignal()              # the app icon changed (main.py updates the taskbar and tray)
+    featureEvent = pyqtSignal(str, str, str)   # a feature finished downloading / failed (from a worker thread -> toast)
 
     def __init__(self, engine):
         super().__init__()
@@ -176,8 +184,8 @@ class MainWindow(QMainWindow):
         bl = QHBoxLayout(self.banner); bl.setContentsMargins(26, 0, 18, 0)
         self.banner_ic = QLabel(); self.banner_txt = QLabel(); self.banner_txt.setFont(theme.font(10, True))
         self.banner_btn = QPushButton("Set up AI"); self.banner_btn.setProperty("kind", "primary"); self.banner_btn.setCursor(Qt.PointingHandCursor)
-        self.banner_btn.setToolTip("Set up AI\nAdd a free Groq or Cohere key, or install a local model.")
-        self.banner_btn.clicked.connect(lambda: (self.go(SETTINGS_I), self.settings._goto("ai")))
+        self.banner_btn.setToolTip("Set up AI\nJarvis' own offline AI (free, about 430 MB), or a free Groq key for the cloud.")
+        self.banner_btn.clicked.connect(lambda: self.go(KEYS.index("localai")))
         bl.addWidget(self.banner_ic); bl.addWidget(self.banner_txt, 1); bl.addWidget(self.banner_btn)
         col.addWidget(self.banner)
         self.stack = QStackedWidget(); col.addWidget(self.stack, 1)
@@ -189,15 +197,18 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.settings)         # last page
         self.settings.saved.connect(self._settings_saved)
         self.settings.themePreview.connect(self._theme_preview)
-        self.settings.goDevice.connect(lambda: self.go(3))
-        self.settings.goCustomize.connect(lambda: self.go([p[0] for p in PAGES].index("customize")))
+        self.settings.goDevice.connect(lambda: self.go(KEYS.index("device")))
+        self.settings.goLocalAI.connect(lambda: self.go(KEYS.index("localai")))
+        self.featureEvent.connect(self._feature_event)
+        Features.listeners.append(lambda fid, ev, text: self.featureEvent.emit(fid, ev, text))
+        self.settings.goCustomize.connect(lambda: self.go(KEYS.index("customize")))
         self.settings.toast.connect(self.toasts.show_toast)
 
         self.title.mute.toggled.connect(self._mute)
         self.title.island.toggled.connect(self._island)
         self.title.mic.clicked.connect(lambda: engine.set_mic(not engine.hub.enabled))
         self.title.mic.setToolTip("Microphone\nClick to turn the microphone on or off. This is the master switch.")
-        self.title.ai.clicked.connect(lambda: (self.go(SETTINGS_I), self.settings._goto("ai")))
+        self.title.ai.clicked.connect(lambda: (self.go(KEYS.index("localai")) if not [n for n in LLM.order("chat") if LLM.PROVIDERS[n].configured()] else (self.go(SETTINGS_I), self.settings._goto("ai"))))
 
         e = engine
         e.stateChanged.connect(self._state)
@@ -207,7 +218,7 @@ class MainWindow(QMainWindow):
         e.assistantSaid.connect(self._result)
         e.notify.connect(self.toasts.show_toast)
         e.activity.connect(self.home.add_activity)
-        e.gotoPage.connect(lambda k: self.go([p[0] for p in PAGES].index(k)) if k in [p[0] for p in PAGES] else None)
+        e.gotoPage.connect(lambda k: self.go(KEYS.index(k)) if k in KEYS else None)
         e.aiHealth.connect(lambda snap: self.refresh_status())
 
         e.mutedChanged.connect(self._muted_changed)                                       # the island's speaker button and this one stay in step
@@ -228,7 +239,9 @@ class MainWindow(QMainWindow):
         e = self.engine
         self.home, self.chat, self.control = HomePage(e), ChatPage(e), ControlPage(e)
         self.device, self.skills, self.customize = DevicePage(e), SkillsPage(), CustomizePage(e)
-        for pg in (self.home, self.chat, self.control, self.device, self.skills, self.customize):
+        self.productivity = ProductivityPage(e)
+        self.localai = LocalAIPage(e)
+        for pg in (self.home, self.chat, self.productivity, self.localai, self.control, self.device, self.skills, self.customize):
             self.stack.addWidget(pg)
         if getattr(self, "settings", None) is not None:
             self.stack.addWidget(self.settings)
@@ -242,11 +255,23 @@ class MainWindow(QMainWindow):
         self.chat.sendRequested.connect(self.commandRequested.emit)
         self.skills.commandRequested.connect(lambda t: (self.go(1), self.commandRequested.emit(t)))
         self.control.toast.connect(self.toasts.show_toast)
+        self.productivity.toast.connect(self.toasts.show_toast)
+        self.localai.toast.connect(self.toasts.show_toast)
         self.device.toast.connect(self.toasts.show_toast)
         self.device.goSettings.connect(lambda: (self.go(SETTINGS_I), self.settings._goto("ai")))
         self.home.set_state(self.engine.state)
         self.chat.on_mic(self.engine.hub.state)
         self.stack.setCurrentIndex(cur)
+
+    def _feature_event(self, fid, event, text):
+        f = Features.get(fid)
+        title = f.title if f else "Download"
+        if event == "ready":
+            self.toasts.show_toast("success", title, "Ready to use.")
+            self.localai.rebuild()
+        elif event == "failed":
+            self.toasts.show_toast("error", title, (text or "Something went wrong.")[:160])
+            self.localai.rebuild()
 
     def _icon_changed(self):
         """The app icon was changed in Customize: update the title bar and tell main.py (tray / taskbar)."""
@@ -269,8 +294,11 @@ class MainWindow(QMainWindow):
         snap = Health.snapshot()
         names = [n for n in LLM.order("chat") if LLM.PROVIDERS[n].configured()]
         working = [n for n in names if not Health.cooling(n) and snap.get(n, {}).get("consecutive", 0) == 0]
-        if not names:
-            self.title.ai.set("AI not set up", "warn"); tip = "No AI is connected yet.\nClick to add a free key or set up local AI."
+        setup = LLM._setup_busy()
+        if not names and setup:
+            self.title.ai.set(f"AI · setting up {setup}", "accent"); tip = "Jarvis is downloading its own offline AI in the background.\nCommands like apps, volume and timers already work."
+        elif not names:
+            self.title.ai.set("AI not set up", "warn"); tip = "No AI is connected yet.\nClick to set up Jarvis' offline AI or add a free key."
         elif working:
             self.title.ai.set("AI · " + LLM.NAMES[working[0]].split(" ")[0], "ok")
             tip = "AI is working.\n" + ", ".join(LLM.NAMES[n] for n in working) + " ready. Click for details."
@@ -283,7 +311,15 @@ class MainWindow(QMainWindow):
             c = theme.C["warn"]
             self.banner.setStyleSheet(f"QFrame{{background:{QColor(c).name()}22; border-bottom:1px solid {c};}} QLabel{{background:transparent;}}")
             self.banner_ic.setPixmap(icons.pixmap("alert-triangle", c, 18))
-            self.banner_txt.setText("AI isn't connected. Apps, windows, volume, timers and screenshots still work - add a free key to chat.")
+            if setup:
+                c = theme.C["accent"]
+                self.banner.setStyleSheet(f"QFrame{{background:{QColor(c).name()}22; border-bottom:1px solid {c};}} QLabel{{background:transparent;}}")
+                self.banner_ic.setPixmap(icons.pixmap("download", c, 18))
+                self.banner_txt.setText(f"Setting up Jarvis' offline AI ({setup}). It downloads once in the background - apps, volume and timers already work.")
+                self.banner_btn.setText("View")
+            else:
+                self.banner_txt.setText("AI isn't set up. Apps, windows, volume, timers and screenshots still work - set up the offline AI (free) or add a key to chat.")
+                self.banner_btn.setText("Set up AI")
 
     def _mic(self, state, detail):
         text, key = {"off": ("Mic off", "muted"), "standby": ("Mic on", "ok"), "listening": ("Listening…", "accent"), "error": ("Mic problem", "err")}.get(state, ("Mic", "muted"))

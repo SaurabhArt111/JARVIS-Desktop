@@ -6,7 +6,8 @@ import pytest
 from PyQt5.QtGui import QImage
 from PyQt5.QtWidgets import QApplication
 
-from Frontend.GUI import orbopts, theme
+from Frontend.GUI.visuals import orbopts
+from Frontend.GUI import theme
 
 
 @pytest.fixture(scope="module")
@@ -33,7 +34,7 @@ def has_pixels(img):
 @pytest.mark.parametrize("mode", ["Dark", "Light"])
 @pytest.mark.parametrize("style", ["Glass", "Reactor", "Particles", "Aura"])
 def test_every_orb_draws_in_every_state(app, style, mode):
-    from Frontend.GUI.orbs import make_orb
+    from Frontend.GUI.visuals.orbs import make_orb
     theme.apply(mode, "Blue", "Medium")
     orbopts.reset(style)
     orb = make_orb(style)
@@ -46,7 +47,7 @@ def test_every_orb_draws_in_every_state(app, style, mode):
 
 @pytest.mark.parametrize("style", ["Glass", "Reactor", "Particles", "Aura"])
 def test_extreme_option_values_never_crash(app, style):
-    from Frontend.GUI.orbs import make_orb
+    from Frontend.GUI.visuals.orbs import make_orb
     theme.apply("Dark", "Blue", "Medium")
     orb = make_orb(style)
     for lo_hi in ("lo", "hi"):
@@ -66,7 +67,7 @@ def test_extreme_option_values_never_crash(app, style):
 
 
 def test_glass_has_both_styles_and_the_bubble_switch(app):
-    from Frontend.GUI.glass import GlassOrb
+    from Frontend.GUI.visuals.glass import GlassOrb
     theme.apply("Dark", "Blue", "Medium")
     orbopts.reset("Glass")
     assert orbopts.get("Glass")["look"] == "Sheets" and orbopts.get("Glass")["bubble"] is False       # the new floating style is the default

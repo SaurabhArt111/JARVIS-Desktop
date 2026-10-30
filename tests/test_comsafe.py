@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Backend.ComSafe - the single COM thread that replaces per-call CoInitialize/CoUninitialize (the cause of the access-violation crashes).
+"""Backend.core.ComSafe - the single COM thread that replaces per-call CoInitialize/CoUninitialize (the cause of the access-violation crashes).
 COM itself only exists on Windows, so the apartment calls are replaced and the thread / queue logic is tested for real."""
 import ctypes
 import threading
@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from Backend import ComSafe
+from Backend.core import ComSafe
 
 
 @pytest.fixture()

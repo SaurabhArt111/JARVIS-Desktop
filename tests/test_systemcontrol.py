@@ -1,7 +1,7 @@
 import gc
 
-from Backend import ComSafe
-from Backend import SystemControl as SC
+from Backend.core import ComSafe
+from Backend.system import SystemControl as SC
 
 
 def test_com_scope_joins_the_shared_apartment_and_never_uninitialises(monkeypatch):

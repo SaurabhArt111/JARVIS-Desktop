@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""A stand-in for Backend.Engine with just the signals / attributes the Dynamic Island uses (for tests and screenshots)."""
+"""A stand-in for Backend.core.Engine with just the signals / attributes the Dynamic Island uses (for tests and screenshots)."""
 from PyQt5.QtCore import QObject, pyqtSignal
 
-from Backend.NowPlaying import Track
+from Backend.integrations.NowPlaying import Track
 
 
 class FakeEngine(QObject):
@@ -29,7 +29,7 @@ class FakeEngine(QObject):
         self.cancelled += 1
 
     def set_island_voice(self, on):
-        from Backend import Config
+        from Backend.core import Config
         Config.save({"IslandSpeak": "On" if on else "Off"})
         if on:
             self.muted = False

@@ -5,7 +5,7 @@ import types
 
 import pytest
 
-from Backend import Messenger
+from Backend.integrations import Messenger
 
 
 class FailSafeException(Exception):

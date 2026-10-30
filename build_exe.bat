@@ -14,6 +14,8 @@ rem  Porcupine (optional wake word with your access key): bundled with its DLL o
 set "EXTRA="
 python -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('pvporcupine') else 1)" >nul 2>nul && set "EXTRA=--collect-all pvporcupine"
 
+rem  The local AI engine (llama.cpp), Whisper (whisper.cpp) and the models are NOT bundled: Jarvis downloads them on demand into %%LOCALAPPDATA%%\Jarvis\Components,
+rem  so the .exe stays small. (Python add-ons cannot be pip-installed inside the .exe, so openwakeword is bundled here.)
 rem  Only the picture / voice resources are added as files; the Python code is found by PyInstaller itself.
 rem  .env is NOT added on purpose: it holds your keys, and anything inside the .exe can be read out of it.
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name JARVIS ^

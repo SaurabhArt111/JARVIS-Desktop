@@ -7,8 +7,8 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 
-from Backend import Config
-from Backend.Result import Result
+from Backend.core import Config
+from Backend.core.Result import Result
 from fake_engine import FakeEngine
 
 
@@ -24,7 +24,7 @@ def app():
 def isl(app):
     Config.save({"IslandEnabled": "On", "IslandMini": "On", "IslandShape": "Pill", "IslandIdle": "Auto", "IslandListenStyle": "Bar",
                  "IslandChatCollapse": "4", "IslandSpeak": "Off", "IslandWidgetsOnAsk": "On"})
-    from Frontend.GUI.island import DynamicIsland
+    from Frontend.GUI.island.island import DynamicIsland
     eng = FakeEngine()
     w = DynamicIsland(eng)
     w.show_idle()
@@ -55,7 +55,7 @@ def test_island_grows_with_each_message_then_stops_at_a_fixed_height(isl):
         eng.assistantSaid.emit(Result("A fairly long answer " * (3 + i), icon="message-circle"))
         wait(330)
         heights.append(w.pill.height())
-    from Frontend.GUI.islandchat import HEADER_H, INPUT_H, MAX_LIST
+    from Frontend.GUI.island.islandchat import HEADER_H, INPUT_H, MAX_LIST
     cap = HEADER_H + INPUT_H + MAX_LIST + 40
     assert heights[1] > heights[0] + 20                                    # grew after the first message
     assert max(heights) <= cap + 2                                         # never beyond the fixed maximum
@@ -148,7 +148,7 @@ def test_answers_with_widget_cards_show_the_designed_widgets(isl):
 
 
 def test_island_follows_the_music_with_a_wave(isl):
-    from Backend.NowPlaying import Track
+    from Backend.integrations.NowPlaying import Track
     w, eng = isl
     assert not w._wave_on()
     eng.track = Track(title="Faded", artist="Alan Walker", app="Spotify", status="playing")
@@ -162,7 +162,7 @@ def test_a_picture_in_progress_shows_on_the_idle_island(isl):
     w, eng = isl
     eng.imageEvent.emit({"type": "image_start", "job": "j9", "prompt": "x", "n": 1}); wait(500)
     assert w._gen_active() and w.mode == "idle"                              # painted on the island itself (no child widgets to leave behind)
-    from Frontend.GUI import islandshapes
+    from Frontend.GUI.island import islandshapes
     assert w.pill.width() >= islandshapes.gen_size("pill", 1.0)[0] - 1
     eng.imageEvent.emit({"type": "image_error", "job": "j9", "error": "nope"}); wait(500)
     assert w.mode == "result"                                               # the failure is shown, not swallowed
@@ -196,7 +196,7 @@ def test_chat_panel_is_visible_even_when_it_resizes_while_opening(isl):
 
 # ------------------------------------------------------------------------------------------------- shapes + StreamSync
 def _video(display=1, title="Peaky Blinders S01E01", hwnd=77):
-    from Backend.NowPlaying import Track, VideoState
+    from Backend.integrations.NowPlaying import Track, VideoState
     t = Track(title=title, app="YouTube in Chrome", status="playing", position=120, duration=3000)
     t.video = VideoState(title, "YouTube in Chrome", display, True, hwnd)
     return t
@@ -208,7 +208,7 @@ def test_a_video_on_the_islands_display_turns_it_into_the_streamsync_bar(isl):
     eng.nowPlaying.emit(eng.track); wait(600)
     assert w.mode == "stream"
     w2 = w._pill.width()
-    from Frontend.GUI import islandshapes
+    from Frontend.GUI.island import islandshapes
     assert w2 == pytest.approx(islandshapes.stream_size(1.0)[0], abs=3) or w._morph.state() != 0
 
 
@@ -294,7 +294,7 @@ def test_every_shape_shows_idle_chats_and_returns(isl, shape, anchored_bottom):
 
 def test_outlines_blend_without_jumps_and_stay_attached_to_their_edge():
     from PyQt5.QtCore import QRectF
-    from Frontend.GUI import islandshapes as S
+    from Frontend.GUI.island import islandshapes as S
     for kind, attached in (("notch", "top"), ("taskbar", "bottom")):
         prev = None
         for extra in range(0, 80, 4):
@@ -314,7 +314,7 @@ def test_outlines_blend_without_jumps_and_stay_attached_to_their_edge():
 def test_a_lost_done_event_cannot_leave_creating_image_on_the_island(isl):
     """The reported bug: the picture was delivered but the island still said 'Creating image…'. The label is painted from the jobs' real
     state now, so even when the 'done' event never arrives the idle island returns to normal by itself."""
-    from Backend import ImageGeneration as IG
+    from Backend.integrations import ImageGeneration as IG
     w, eng = isl
     normal = w._idle_size()[0]
     job = IG.Job("lost1", "a cat")
@@ -329,7 +329,7 @@ def test_a_lost_done_event_cannot_leave_creating_image_on_the_island(isl):
 
 
 def test_a_forgotten_picture_job_expires(isl):
-    from Frontend.GUI.island import GEN_STALE_S
+    from Frontend.GUI.island.island import GEN_STALE_S
     w, eng = isl
     w._gen_jobs["ancient"] = time.time() - GEN_STALE_S - 5
     w._gen_chk = 0.0
@@ -443,7 +443,7 @@ class _M:
 
 
 def test_the_taskbar_island_sits_exactly_on_top_of_the_taskbar():
-    from Frontend.GUI.island import TASKBAR_OVERLAP, window_origin
+    from Frontend.GUI.island.island import TASKBAR_OVERLAP, window_origin
     a = _M(1, 0, 0, 1920, 1080, 1040, primary=True)                        # a 40 px taskbar
     b = _M(2, 1920, 0, 2560, 1440, 1392)                                   # 150 % scaling: the window is 1.5x bigger in physical pixels
     for mon, (ww, wh) in ((a, (700, 760)), (b, (1050, 1140))):
@@ -455,7 +455,7 @@ def test_the_taskbar_island_sits_exactly_on_top_of_the_taskbar():
 
 
 def test_a_fullscreen_video_or_game_drops_the_taskbar_island_to_the_very_bottom():
-    from Frontend.GUI.island import window_origin
+    from Frontend.GUI.island.island import window_origin
     a = _M(1, 0, 0, 1920, 1080, 1040, primary=True)                        # the taskbar is still "reserved" in the work area, but hidden behind the video
     x, y = window_origin(True, a, 700, 760, fullscreen=True)
     assert y + 760 == 1080 and x == (1920 - 700) // 2                      # flush with the bottom of the display, not 40 px above it
@@ -466,7 +466,7 @@ def test_a_fullscreen_video_or_game_drops_the_taskbar_island_to_the_very_bottom(
 
 
 def test_covers_monitor_tells_fullscreen_from_maximised():
-    from Backend.WindowControl import covers_monitor
+    from Backend.system.WindowControl import covers_monitor
     a = _M(1, 0, 0, 1920, 1080, 1040)
     assert covers_monitor((0, 0, 1920, 1080), a)
     assert covers_monitor((-1, -1, 1921, 1081), a)                         # borderless games overshoot by a pixel
@@ -477,7 +477,7 @@ def test_covers_monitor_tells_fullscreen_from_maximised():
 def test_the_island_follows_the_fullscreen_state(isl, monkeypatch):
     """_fullscreen_on only reacts for the Taskbar shape on the display that is actually full screen, and respects the switch."""
     w, _eng = isl
-    from Backend import WindowControl as WC
+    from Backend.system import WindowControl as WC
     mon = _M(1, 0, 0, 1920, 1080, 1040, primary=True)
     monkeypatch.setattr(WC, "foreground_fullscreen", lambda monitors=None: mon, raising=False)
     w._shape = "Pill"
@@ -491,13 +491,13 @@ def test_the_island_follows_the_fullscreen_state(isl, monkeypatch):
 
 
 def test_the_top_shapes_hang_from_the_top_edge_of_their_display():
-    from Frontend.GUI.island import window_origin
+    from Frontend.GUI.island.island import window_origin
     b = _M(2, 1920, 0, 2560, 1440, 1392)
     assert window_origin(False, b, 1050, 1140) == (1920 + (2560 - 1050) // 2, 0)
 
 
 def test_the_display_choice_finds_the_right_monitor():
-    from Frontend.GUI.island import pick_monitor
+    from Frontend.GUI.island.island import pick_monitor
     a, b = _M(1, 0, 0, 1920, 1080, 1040, primary=True), _M(2, 1920, 0, 2560, 1440, 1392)
     ms = [a, b]
     assert pick_monitor(ms, "cursor", (2500, 300)) is b
@@ -548,7 +548,7 @@ def test_the_listening_bar_is_the_flowing_glass_one_and_follows_the_voice(isl):
     eng.set_state("listening"); wait(500)
     assert w.mode == "listening" and len(w._glass) == 2                    # the glass orb and the flowing ribbon
     assert not hasattr(w, "_listen") and not w._beat_timer.isActive()      # no extra rim animation any more
-    from Frontend.GUI.glass import GlassOrb
+    from Frontend.GUI.visuals.glass import GlassOrb
     assert all(isinstance(g, GlassOrb) for g in w._glass) and any(g.ribbon for g in w._glass if hasattr(g, "ribbon"))
     for _ in range(8):
         eng.levelChanged.emit(0.6); wait(30)
@@ -603,7 +603,7 @@ def test_the_taskbar_island_takes_the_taskbars_colour_and_transparency(isl):
 
 # ------------------------------------------------------------------------------------------------- StreamSync for full-screen games
 def test_a_fullscreen_game_turns_the_island_into_the_streamsync_bar_even_while_quiet(isl):
-    from Backend.NowPlaying import Track, VideoState
+    from Backend.integrations.NowPlaying import Track, VideoState
     w, eng = isl
     t = Track(status="stopped")                                            # no sound at all (a loading screen, the menu)
     t.video = VideoState("Forza Horizon 5", "Game", 1, True, 99, "game")

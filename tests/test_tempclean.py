@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from Backend import Safety, TempClean
+from Backend.core import Safety, TempClean
 
 
 def _old(path, age=3600):
@@ -87,7 +87,7 @@ def test_pyinstaller_and_jarvis_folders_are_never_touched(tmp, monkeypatch):
     other = tmp / "_MEI999"; other.mkdir(); (other / "x.dll").write_bytes(b"z"); _old(other / "x.dll")
     mine = tmp / "JarvisHome"; mine.mkdir(); (mine / "Data.json").write_text("{}"); _old(mine / "Data.json")
     monkeypatch.setattr(TempClean.sys, "_MEIPASS", str(mei), raising=False)
-    from Backend import Config
+    from Backend.core import Config
     monkeypatch.setattr(Config, "APP_HOME", mine)
     rep = TempClean.clean([tmp])
     assert (mei / "base_library.zip").exists() and (other / "x.dll").exists() and (mine / "Data.json").exists()
@@ -132,5 +132,5 @@ def test_run_gives_a_result_and_the_engine_hook_is_wired(tmp, monkeypatch):
     r = TempClean.run()
     assert r.ok and r.icon == "wind" and "cleared 1 temp file" in r.text
     import inspect
-    from Backend import Engine
+    from Backend.core import Engine
     assert "is_temp_cleanup_request" in inspect.getsource(Engine.Engine._process)

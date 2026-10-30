@@ -129,6 +129,17 @@ DEFAULTS = {
     "ThemeMode": "System",          # System | Light | Dark
     "Accent": "Blue",
     "AIMode": "auto",               # auto | cloud | local
+    # ---- Jarvis' own local AI (Backend/LocalLLM.py): llama.cpp engine + GGUF models, no Ollama needed
+    "LocalSetup": "",               # "" = the first-run offer has not been answered | done | skipped
+    "WhisperModel": "base.en",      # tiny.en | base.en | small.en | base | small  (offline speech recognition)
+    "LocalAI": "On",                # use the built-in local AI when it is installed
+    "LocalFirst": "Auto",           # Auto = quick commands and background jobs locally, conversation by the cloud when a key exists | On = always local first | Off = cloud first
+    "LocalFastModel": "",           # model id for commands / background tasks ("" = best installed small one)
+    "LocalSmartModel": "",          # model id for conversation and reasoning ("" = best installed one that fits this PC)
+    "LocalAgentModel": "auto",      # auto | fast | smart - which one drives tool calls (auto: short commands -> fast, otherwise smart)
+    "LocalGPU": "auto",             # auto | cpu | vulkan | cuda | off
+    "LocalThreads": "auto",         # auto or a number of CPU threads
+    "LocalKeepAliveMin": "10",      # minutes a model stays in memory after its last use (0 = never unload)
     "ChatProvider": "auto",
     "DecisionProvider": "auto",
     "CohereModel": "",

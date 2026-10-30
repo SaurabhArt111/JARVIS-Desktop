@@ -6,7 +6,7 @@ from PyQt5.QtCore import QFileInfo, QRectF, Qt
 from PyQt5.QtGui import QColor, QFont, QPainter, QPixmap
 from PyQt5.QtWidgets import QApplication, QFileIconProvider
 
-from . import theme
+from Frontend.GUI import theme
 
 _provider = None
 _cache = {}

@@ -2,7 +2,8 @@
 """Notes. Stored in Data/Notes/notes.json (the single source of truth that EVERY part of Jarvis reads,
 including the chat AI - so nobody has to guess what is in your notes).
 
-* Nothing is ever deleted. Editing keeps the old wording in `history`.
+* Nothing is deleted by Jarvis' AI or voice. Editing keeps the old wording in `history`. "Delete" on the Productivity page moves a note to the trash
+  (hidden, restorable); only `purge` from that page removes it for good.
 * A note may be linked to a reminder (`reminder_id`) - that is how "reschedule the note" knows which reminder to move.
 * Your old Data/Notes/notes.txt is imported once and then left exactly as it was.
 """
@@ -66,13 +67,17 @@ def _read():
 
 
 # ------------------------------------------------------------------------------------ API
-def all_notes():
-    """Oldest first."""
-    return _read()
+def all_notes(include_deleted=False):
+    """Oldest first. Notes in the trash only on request."""
+    return [x for x in _read() if include_deleted or not x.get("deleted")]
 
 
 def latest(n=5):
-    return _read()[-n:][::-1]
+    return all_notes()[-n:][::-1]
+
+
+def trash():
+    return sorted([x for x in _read() if x.get("deleted")], key=lambda x: x["deleted"], reverse=True)
 
 
 def get(nid):
@@ -115,6 +120,30 @@ def append(nid, extra):
     return _update(nid, fn)
 
 
+def set_pinned(nid, on=True):
+    return _update(nid, lambda x: x.__setitem__("pinned", bool(on)) if on else x.pop("pinned", None))
+
+
+def delete(nid):
+    """To the trash (hidden, restorable)."""
+    return _update(nid, lambda x: x.__setitem__("deleted", dt.datetime.now().isoformat(timespec="minutes")))
+
+
+def restore(nid):
+    return _update(nid, lambda x: x.pop("deleted", None))
+
+
+def purge(nid) -> bool:
+    """Remove a note that is already in the trash for good (refuses anything else)."""
+    with _lock:
+        items = _read()
+        keep = [x for x in items if not (x.get("id") == nid and x.get("deleted"))]
+        if len(keep) == len(items):
+            return False
+        _write(keep)
+        return True
+
+
 def link_reminder(nid, rid):
     return _update(nid, lambda x: x.__setitem__("reminder_id", rid))
 
@@ -129,7 +158,7 @@ def find(query):
     if not q:
         return []
     scored = []
-    for x in _read():
+    for x in all_notes():
         overlap = len(q & _words(x.get("text")))
         if overlap:
             scored.append((overlap / len(q), x))

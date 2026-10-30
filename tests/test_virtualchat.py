@@ -34,7 +34,7 @@ def history(n, seed=1):
 
 @pytest.fixture()
 def view(app):
-    from Frontend.GUI.virtualchat import VirtualChatView
+    from Frontend.GUI.visuals.virtualchat import VirtualChatView
     v = VirtualChatView()
     v.resize(900, 560)
     v.show()

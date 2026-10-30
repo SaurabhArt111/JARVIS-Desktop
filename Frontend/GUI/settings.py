@@ -108,6 +108,7 @@ class SettingsPage(QWidget):
     themePreview = pyqtSignal(str, str, str)
     goDevice = pyqtSignal()
     goCustomize = pyqtSignal()
+    goLocalAI = pyqtSignal()
     toast = pyqtSignal(str, str, str)
     # worker -> UI
     diagDone = pyqtSignal(list)
@@ -147,7 +148,7 @@ class SettingsPage(QWidget):
         # ---------------- right: sections
         right = QVBoxLayout(); right.setSpacing(10)
         self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.NoFrame)
-        self.host = QWidget(); self.host.setStyleSheet("background:transparent;")
+        self.host = QWidget(); self.host.setObjectName("scrollhost"); self.host.setStyleSheet("QWidget#scrollhost{background:transparent;}")
         self.body = QVBoxLayout(self.host); self.body.setContentsMargins(0, 0, 10, 20); self.body.setSpacing(18)
         self.scroll.setWidget(self.host)
         right.addWidget(self.scroll, 1)
@@ -248,11 +249,11 @@ class SettingsPage(QWidget):
 
         # ---------------- AI
         c = self._card("ai", "AI brain", "cpu")
-        self._add(c, self._seg("AIMode", "Where AI runs", "Auto = cloud first with your local model as a backup. Cloud only. Local only = nothing leaves this computer.",
+        self._add(c, self._seg("AIMode", "Where AI runs", "Auto = quick commands on the built-in local AI, conversation by the cloud when you have a key (local as the backup). Cloud only. Local only = nothing leaves this computer.",
                                ["auto", "cloud", "local"]))
-        self._add(c, self._combo("ChatProvider", "Preferred for chat", "Which AI answers your questions first.", ["auto", "groq", "cohere", "ollama", "openai"], width=180))
+        self._add(c, self._combo("ChatProvider", "Preferred for chat", "Which AI answers your questions first.", ["auto", "builtin", "groq", "cohere", "ollama", "openai"], width=180))
         self._add(c, self._combo("DecisionProvider", "Preferred for understanding commands", "The 'router' that decides what you meant. Cohere is often best here.",
-                                 ["auto", "cohere", "groq", "ollama", "openai"], width=180))
+                                 ["auto", "builtin", "cohere", "groq", "ollama", "openai"], width=180))
         bc0 = self._card("ai_brain", "One brain, many tools", "zap")
         self._add(bc0, self._switch("AgentMode", "Everything goes to the chat AI first",
                                     "The AI reads what you said (fixing speech-recognition slips), decides, and calls tools - open apps, windows, reminders, notes, timers, music, search, images. "
@@ -285,7 +286,15 @@ class SettingsPage(QWidget):
             res = QLabel(""); res.setWordWrap(True); res.setFont(theme.font(9.5)); res.hide()
             pc.body.addWidget(res); self.provider_ui[name]["result"] = res
 
-        lc = self._card("ai_local", "Local AI (Ollama)", None)
+        bi_card = self._card("ai_builtin", "Built-in local AI", "zap")
+        row = QHBoxLayout()
+        txt = QLabel("Jarvis runs small AI models by itself - no Ollama, no account, nothing leaves this PC. Install models, choose which one answers what, and "
+                     "manage downloads on the Local AI page."); txt.setProperty("role", "muted"); txt.setWordWrap(True)
+        go = QPushButton("Open Local AI"); go.setProperty("kind", "primary"); go.setCursor(Qt.PointingHandCursor); go.clicked.connect(self.goLocalAI.emit)
+        go.setToolTip("Local AI\nModels, engine, speech recognition and other downloads.")
+        row.addWidget(txt, 1); row.addWidget(go)
+        w0 = QWidget(); w0.setLayout(row); bi_card.body.addWidget(w0)
+        lc = self._card("ai_local", "Ollama (optional, advanced)", None)
         top = QHBoxLayout(); self.ollama_pill = Pill("Checking…", "muted"); self.ollama_spin = Spinner(16)
         top.addWidget(self.ollama_pill); top.addWidget(self.ollama_spin); top.addStretch()
         lc.header.insertLayout(2, top)
@@ -356,13 +365,13 @@ class SettingsPage(QWidget):
         self._add(c, Row("Check it works", "Press the button and speak. The bar shows your voice level.", tw, "test microphone level"))
         self._add(c, self._seg("WakeEngine", "Wake word method",
                                "Like Siri, a tiny always-on engine listens only for “Hey Jarvis” and wakes the speech recognizer after it hears it - so there are no speech-to-text "
-                               "calls and almost no CPU while idle. Auto = Porcupine if you have a key, else OpenWakeWord (free, offline: pip install openwakeword), else Speech "
+                               "calls and almost no CPU while idle. Auto = Porcupine if you have a key, else OpenWakeWord (free, offline - Jarvis installs it for you when you pick it), else Speech "
                                "(free but sends short clips to Google). Off = hotkey / button only.",
                                ["auto", "openwakeword", "porcupine", "speech", "off"]))
         self._add(c, self._seg("WakeSensitivity", "Wake word sensitivity", "High wakes more easily (and sometimes by mistake); low needs a clearer “Hey Jarvis”.", ["low", "medium", "high"]))
         self._add(c, self._text("PORCUPINE_ACCESS_KEY", "Porcupine access key", "Optional, from console.picovoice.ai. Enables the offline wake word.", True))
         self._add(c, self._text("InputLanguage", "Speech language", "en, hi, gu …  English is recommended for commands.", width=120))
-        self._add(c, self._seg("STTEngine", "Speech recognition", "Google needs internet. Whisper runs offline (pip install faster-whisper).", ["google", "whisper"]))
+        self._add(c, self._seg("STTEngine", "Speech recognition", "Google needs internet. Whisper runs offline - Jarvis downloads what it needs when you switch to it.", ["google", "whisper"]))
         vc = QWidget(); vl = QHBoxLayout(vc); vl.setContentsMargins(0, 0, 0, 0)
         vcombo = QComboBox(); vcombo.setEditable(True); vcombo.addItems(VOICES); vcombo.setFixedWidth(210)
         cur = Config.get("AssistantVoice"); (vcombo.findText(cur) < 0 and cur) and vcombo.addItem(cur); vcombo.setCurrentText(cur or VOICES[0])
@@ -582,7 +591,13 @@ class SettingsPage(QWidget):
                     data[k] = LLM.clean_secret(data[k]) if k.endswith(("Key", "KEY")) or k.endswith("Model") or k == "ModelName" else data[k]
             if data.get("WakeWords") and not [w for w in data["WakeWords"].split(",") if w.strip()]:
                 data["WakeWords"] = "jarvis,null"
+            before = dict(Config.load())
             Config.save(data)
+            try:
+                from Backend import Features
+                Features.on_settings_changed(before, dict(Config.load()))        # a feature that was just switched on fetches what it needs
+            except Exception:
+                log.debug("feature provisioning failed", exc_info=True)
             for p in LLM.PROVIDERS.values():
                 p.reset()
             Health.reset_cooldown()

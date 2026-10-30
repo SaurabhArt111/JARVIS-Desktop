@@ -34,6 +34,8 @@ pvporcupine
 # Development (tests): pip install pytest
 # Optional - uncomment to enable
 # pvrecorder                    # not needed: Jarvis feeds Porcupine from its own microphone stream
-# faster-whisper                # offline speech recognition (Settings > Voice > Speech recognition: whisper)
+# No pip package is needed for the local AI (llama.cpp) or Whisper (whisper.cpp): Jarvis downloads those engines and models itself
+# (Local AI & add-ons page). faster-whisper below is only an optional alternative for Whisper.
+# faster-whisper                # alternative offline speech recognition
 # screen-brightness-control     # brightness on external monitors
 # pyttsx3                       # extra offline voice fallback

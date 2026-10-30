@@ -1,7 +1,84 @@
-# JARVIS / NULL - Voice & Text Desktop Assistant (v4)
+# JARVIS / NULL - Voice & Text Desktop Assistant (v5)
 
 Calm light/dark interface, a Siri-style **Dynamic Island**, voice + text control, multi-display window management,
 cloud **and local** AI with automatic fallback. Windows 10/11 is the primary target.
+
+## What's new in v5 (a new brain, natural conversation, clean project layout)
+
+* **A new brain, built around Jarvis' own AI.** Speech recognition often mishears ("open crow", "set valium to 40"), so its text is no longer run
+  as a command directly. The small **Quick model on your PC** reads every request first, fixes the slips and turns it into actions - in about a
+  second, even on an old i3 with 2 GB of memory. Its answer is forced into a fixed JSON shape by the engine (a grammar), so the 0.5B model cannot
+  ramble or invent a tool, and its instructions stay cached in the engine so only your words are read each time. It is warmed up the moment the
+  wake word is heard. (`Backend/ai/Interpreter.py`, `Backend/ai/Brain.py`)
+* **Conversation goes to the best AI available right now**, automatically: the cloud when you're online and have a key, the bigger local model
+  when you're not, the Quick model on small PCs. Long writing and multi-step work go to the full agent. No internet -> everything stays local;
+  an AI failing -> the next one answers. *Where AI runs*: Automatic / Only this PC / Only the cloud.
+* **Fewer, clearer AIs.** Kept: Jarvis AI (local, default), Groq (fast free cloud), one OpenAI-compatible slot (OpenAI, OpenRouter, Gemini ...)
+  and Ollama, which is simply used if it is already running - nothing to set up. Removed: Cohere, the separate "decision model" router and the
+  provider pickers.
+* **Three model choices, none above 3B** - quick answers matter more than size: *Quick* Qwen2.5 0.5B (400 MB, installed automatically),
+  *Balanced* Qwen2.5 1.5B (4 GB+ RAM), *Smart* Qwen2.5 3B (8 GB+ RAM). Small PCs get a small context and batch; your own `.gguf` can still be added.
+* **Automatic download.** On the very first start Jarvis downloads its engine and the Quick model in the background (about 430 MB, once) - no
+  clicks. When an engine finishes installing and no model is there, the Quick model follows by itself. Progress shows in the title bar and banner.
+* **Engine download fixed.** llama.cpp's "Latest" GitHub release (v0.8.0) now holds only source code; the Windows programs are in nightly
+  pre-releases (b11960 ...) that it points to with `nightly-tag.txt`. Jarvis follows that pointer and also checks recent pre-releases - this was the
+  "No download is available for Local AI engine" error. Same safety net for whisper.cpp.
+* **Talk naturally - and interrupt.** Start speaking while Jarvis talks and it stops at once and listens, like a person (it learns how loud its own
+  voice is in your mic and ignores captures that are just its own words; best with headphones). After a spoken answer the mic stays open a few
+  seconds, so you can carry on without the wake word. The conversation style is warmer and shorter. (Settings > Voice: *Let me interrupt Jarvis*,
+  *Keep listening after an answer*.)
+* **Crash fix on the Local AI page.** Rows were freed while one of their own buttons was still handling the click; widgets are now retired safely
+  (`widgets.discard`) everywhere lists are rebuilt.
+* **Clean project layout** (below): `Backend/` and `Frontend/GUI/` are split into sub-packages by area.
+
+### Project layout
+```
+main.py
+Backend/
+  core/          Engine (the pipeline), Config, Safety, Health, Secrets, Startup, Eco, TempClean, ComSafe, Context, Dialog, Greeting, Result, Util
+  ai/            Brain, Interpreter, LLM (providers + auto switching), LocalLLM (own engine), Runner, Agent, Tools, Skills (offline parser),
+                 Chatbot (memory + voice), RealtimeSearchEngine (web search)
+  voice/         Audio (mic, barge-in), Wake, WhisperLocal, TextToSpeech, Ducking
+  system/        Apps, Automation, WindowControl, SystemControl, DeviceInfo, Organizer
+  integrations/  Browsers, Media, NowPlaying, ImageGeneration, Messenger, WhatsApp / Telegram
+  productivity/  Scheduler (reminders, timers), Tasks, Notes, Agenda, TimeParse
+  addons/        Components (downloads, updates, removal), Features (switch on -> auto-install)
+Frontend/GUI/
+  main_window, theme, widgets, icons, dialogs, ...   shared building blocks
+  pages/         home, chat, productivity, localai, settings, control, device, skills, customize, designer
+  island/        the Dynamic Island and its widgets
+  visuals/       orbs, glass, cards, image viewer, virtual chat list
+tests/           300+ tests (fake web server, fake llama-server, offscreen Qt)
+```
+
+## What's new in v4.4 (own offline AI engine, Productivity, add-on manager)
+
+* **Jarvis runs its own AI - no Ollama, no other app.** Jarvis downloads the official `llama.cpp` engine (a ~30 MB program) and small GGUF models
+  and runs them itself on 127.0.0.1, only while needed (idle models unload after a few minutes, so they use no memory while you do something else).
+  Everything stays on the PC. Open **Local AI & add-ons** in the sidebar (or say "open local AI").
+* **Two roles.** A *fast* model (default **Qwen2.5 0.5B**, ~400 MB, understands tool calls) handles system commands, short requests and background
+  work; an optional *smart* model - recommended for your RAM / graphics card - handles real conversations and reasoning. The catalog goes from
+  135M parameters (SmolLM2) through 0.36B / 0.5B / 1B / 1.5B / 2B / 3B up to 7B, and you can **add your own `.gguf`** (a file on the PC, used in place,
+  or a download link).
+* **Acceleration and resources.** Automatic: Vulkan for any dedicated graphics card (NVIDIA / AMD / Intel Arc), CUDA on request (NVIDIA, a little faster),
+  otherwise the processor; tiny models always prefer the processor build. If a graphics build fails, Jarvis falls back to the processor by itself.
+  Low priority process, thread count that leaves cores free, RAM guard before loading, idle unload. Settings: *Where AI runs*, *Prefer offline*,
+  graphics, threads, keep-loaded minutes.
+* **Offline first, cloud optional.** *Where AI runs*: Local only / Cloud only / Automatic. In Automatic, simple commands and background work go to the
+  local model first (Prefer offline: Auto / On / Off); cloud keys (Groq, Cohere, OpenAI-compatible) and Ollama remain optional fallbacks.
+* **Add-on manager with automatic dependencies.** Switching on a feature downloads, installs and configures what it needs - **Offline speech
+  recognition** (whisper.cpp + a Whisper model, with a size picker), **Offline wake word** (openwakeword), **Porcupine**, **Smarter offline
+  conversations**. Downloads start only when a feature goes from Off to On (never silently at start-up), resume after a break, verify checksums, and
+  can be cancelled. Every piece is its own component: **Check for updates**, **Update**, **Remove**, **Open folder**. Removing something keeps it
+  removed. A first-run card offers the engine + starter model once.
+* **Productivity section** (sidebar): *Today*, *Reminders*, *Tasks*, *Notes*, *Timers*, *Schedule* (week view) and *Trash*. Add, edit, pin, search,
+  mark done, snooze and delete from the UI; reminders can repeat (daily / weekdays / weekly / monthly); running timers survive a restart. Deleting
+  moves things to the Trash with **Undo**; only you can empty the Trash, after a confirmation. Voice / AI can create and complete items but never
+  delete them. Say "what's on my agenda" or "add a task ...".
+* **UI polish.** Larger, clearer sidebar buttons, readable cards with consistent spacing, status pills, inline progress for downloads, and
+  fixes for primary buttons losing their colour inside scroll pages.
+* Not testable in the build sandbox (needs Windows / internet): the real downloads from GitHub / Hugging Face and the Windows-only process handling.
+  Everything else runs against a fake release server and a fake `llama-server` in `tests/`. Components live in `%LOCALAPPDATA%\Jarvis\Components`.
 
 ## What's new in v4.3 (data that stays, security, temp clean-up, start with Windows, lighter)
 
@@ -19,13 +96,13 @@ cloud **and local** AI with automatic fallback. Windows 10/11 is the primary tar
 * **"Clear my temp files".** Say or type it ("clean the temp folder", "delete all temp files", "clear %temp%") and Jarvis empties `%TEMP%` /
   `AppData\Local\Temp`, **leaving everything that is open or in use** (Windows refuses to delete those, and Jarvis never forces it or closes anything), files
   younger than a minute, its own data folder and every `_MEI...` folder (a running one-file app lives there). Links are never followed. It only works when the
-  request is *only* about temp files - "delete temp files and my photos" is still refused. Code: `Backend/TempClean.py`.
+  request is *only* about temp files - "delete temp files and my photos" is still refused. Code: `Backend/core/TempClean.py`.
 * **Start with Windows** (Settings > General, on by default; or say "start with Windows off"). One value in your own `Run` key - no admin rights, no scheduled
   task. It starts `--startup`: waits for the desktop, goes straight to the tray (no window, no spoken greeting) and runs at a lower priority for the first
-  minute so logging in stays quick. It repairs itself if you move the folder. Respects Task Manager > Startup apps. Code: `Backend/Startup.py`.
+  minute so logging in stays quick. It repairs itself if you move the folder. Respects Task Manager > Startup apps. Code: `Backend/core/Startup.py`.
 * **Lighter and smoother.** Animation timers stop while their page or window is hidden (no more 25 wake-ups a second for nothing); while no window is open and
   nothing is happening Jarvis runs in Windows' efficiency mode (EcoQoS) and hands unused RAM back; fewer, cheaper garbage collections; the Whisper model no
-  longer takes every core; the island outline is not recalculated every frame. Switch: Settings > General > *Save power and RAM*. Code: `Backend/Eco.py`.
+  longer takes every core; the island outline is not recalculated every frame. Switch: Settings > General > *Save power and RAM*. Code: `Backend/core/Eco.py`.
   It is full speed again the instant you talk, type or open a window.
 
 * **Building the .exe:** run `build_exe.bat` (instead of auto-py-to-exe). It fixes `Isolated subprocess crashed while importing package 'openwakeword'`
@@ -46,7 +123,7 @@ try/except and covered by tests with fakes. Exclusive-fullscreen games (not bord
 **Fixed**
 * **Random native crashes** (`Data/Logs/crash.log`: "comtypes ... unknwn.py in Release", with an innocent-looking frame below it). Windows audio (volume,
   audio sessions, loudness meter, brightness) used COM on short-lived threads that were torn down while interface pointers were still alive; the pointers
-  were then released by whichever thread ran Python's garbage collector. All COM now lives on ONE long-lived worker thread (`Backend/ComSafe.py`), pointers
+  were then released by whichever thread ran Python's garbage collector. All COM now lives on ONE long-lived worker thread (`Backend/core/ComSafe.py`), pointers
   are released there, two double-release bugs are gone, and the GPU poller / volume slider no longer spawn a thread per tick or mouse move.
 * **StreamSync never triggered** - the video detection asked windows for a `focused` field that does not exist (it is `active`), failed quietly and always
   answered "no video". It now finds the right window of a multi-window browser, the display it is on, and whether it is full screen; the Taskbar shape
@@ -79,7 +156,7 @@ try/except and covered by tests with fakes. Exclusive-fullscreen games (not bord
   `Data/Logs/jarvis.log` says what was lowered.
 * **Garbled image replies and wrong shapes** - image requests get a fixed reply (no second AI call), wall-of-dots output is never shown, and
   "9:16", "16 by 9", "portrait", "tall" ... really change the picture's shape (and are not painted into the picture).
-* **WhatsApp / Telegram** - the old scripts typed blindly (into a terminal, if that was in front). `Backend/Messenger.py` checks the app window before
+* **WhatsApp / Telegram** - the old scripts typed blindly (into a terminal, if that was in front). `Backend/integrations/Messenger.py` checks the app window before
   every key, refuses to type elsewhere, handles PyAutoGUI's mouse-corner fail-safe in plain words, and reports the REAL outcome afterwards.
 * The main window is clamped to the display it opens on (the "Unable to set geometry" warning).
 
@@ -100,26 +177,26 @@ try/except and covered by tests with fakes. Exclusive-fullscreen games (not bord
 ## What's new in v4
 
 **One brain.** Everything you say - typed or spoken - now goes to the chat AI *first*. It fixes speech-recognition slips, decides what you
-meant and calls **tools** (`Backend/Tools.py`: open / close, windows, reminders, notes, timers, music, search, weather, system, messages, calls,
+meant and calls **tools** (`Backend/ai/Tools.py`: open / close, windows, reminders, notes, timers, music, search, weather, system, messages, calls,
 documents, images, keyboard, calculator, Jarvis itself). One sentence can hold several requests - *"what's on my display, put Chrome and Edge
 side by side, and what do you know about X"* runs the window tools and answers the question in one reply, with one memory. Tools only act and
-report; the AI words the answer and never claims something happened unless a tool confirms it (`Backend/Agent.py`). If no AI is reachable, the
+report; the AI words the answer and never claims something happened unless a tool confirms it (`Backend/ai/Agent.py`). If no AI is reachable, the
 offline command parser still runs simple commands. Settings > AI > *One brain, many tools* (turn it off to get the older layered routing).
 
 **Fixed from your chat log.** "is their any reminder for 3:30pm today?" is answered from your real reminders (tool `reminder` -> list with a time
-filter; the offline parser handles the typo too). "Which song is playing?" uses Windows' media session (`Backend/NowPlaying.py`: title, artist, app,
+filter; the offline parser handles the typo too). "Which song is playing?" uses Windows' media session (`Backend/integrations/NowPlaying.py`: title, artist, app,
 position - Spotify, YouTube, Apple Music, VLC, any browser tab); without the optional `winrt` packages it falls back to window titles. A double
 submit of the same text within 1.5 s is ignored.
 
 **System protection.** Jarvis never closes terminals (cmd, PowerShell, Windows Terminal, conhost, wsl ...), itself or what started it, Windows
 shell/system processes, or anything that lives inside `C:\Windows` / System32 (harmless built-ins like Notepad and Calculator can still be closed).
-It never types or presses keys into a terminal, and never opens, searches or edits anything inside the Windows folder. (`Backend/Safety.py`)
+It never types or presses keys into a terminal, and never opens, searches or edits anything inside the Windows folder. (`Backend/core/Safety.py`)
 
 **Audio ducking.** While Jarvis speaks, every other app's sound fades to a chosen level and returns smoothly to *exactly* where it was
-(`Backend/Ducking.py`, Settings > Audio ducking). Apps that start playing mid-sentence are ducked too, Jarvis's own voice is never lowered, replies
+(`Backend/voice/Ducking.py`, Settings > Audio ducking). Apps that start playing mid-sentence are ducked too, Jarvis's own voice is never lowered, replies
 in a row don't make the music pump, and if Jarvis is killed mid-sentence the volumes are restored at the next start.
 
-**Dynamic Island, redesigned** (`Frontend/GUI/island.py`)
+**Dynamic Island, redesigned** (`Frontend/GUI/island/island.py`)
 * **Idle:** a floating *pill* or a *notch* attached to the top edge (your design), with a lit dot - or, while music plays, a live **beat wave**
   that follows the real output loudness. Hover it during music to open the player. Middle-click pauses / resumes. Right-click for a menu.
 * **Tap = chat.** One input line; send and the latest messages appear, the island grows with each new message up to a fixed maximum height (then it
@@ -131,9 +208,9 @@ in a row don't make the music pump, and if Jarvis is killed mid-sentence the vol
 * **Beyond a notification pill:** sized by its content (no clipping), follows the display you pick, stays above full-screen apps, shows a mini
   dot-matrix animation while a picture is being made.
 
-**Pictures** (`Backend/ImageGeneration.py`): the best available model through Hugging Face Inference Providers - Qwen-Image 2512, then FLUX.1-dev,
+**Pictures** (`Backend/integrations/ImageGeneration.py`): the best available model through Hugging Face Inference Providers - Qwen-Image 2512, then FLUX.1-dev,
 Z-Image-Turbo, FLUX.1-schnell (or one model you choose) - with the free Pollinations service as an automatic fallback. Your dot-matrix video is
-re-created natively (`Frontend/GUI/dotmatrix.py`, resolution independent, follows your accent): it plays in the chat and on the island, and the
+re-created natively (`Frontend/GUI/island/dotmatrix.py`, resolution independent, follows your accent): it plays in the chat and on the island, and the
 dots swell and dissolve into the finished picture. Files go to `Data/Images`, never overwritten. (The original video is kept in `docs/reference`.)
 
 **Customize** - *Glass* now has two looks from your files: **Sheets** (the new floating light sheets; default) and **Classic** (the crystal bead),
@@ -150,16 +227,16 @@ settings (API keys are never exported).
 ### v3 notes
 
 **One shared brain instead of three that couldn't see each other.** The command router, the chat AI and the features that actually do things
-now share the same memory (`Backend/Chatbot.py`) and the same live picture of the world (`Backend/Context.py`): what Jarvis can do, your real
+now share the same memory (`Backend/ai/Chatbot.py`) and the same live picture of the world (`Backend/core/Context.py`): what Jarvis can do, your real
 notes / reminders / timers, and the last thing it did. So "what's on my note" is answered from your notes, never invented, and Jarvis can
 no longer claim "I've added a reminder" when nothing was written (a guard replaces such claims with an honest message).
 
-**Notes & reminders** (`Backend/Organizer.py`) - add, list, reschedule, edit, add-to, mark done, cancel. Works with "it / that / again / the last one /
+**Notes & reminders** (`Backend/system/Organizer.py`) - add, list, reschedule, edit, add-to, mark done, cancel. Works with "it / that / again / the last one /
 the one about milk", asks follow-up questions instead of guessing ("What should I remind you about?" - and your next message is the answer),
 and a note that contains a date + time ("meeting tomorrow at 10 am") also becomes a reminder. Nothing is ever deleted: "cancel" only flags a reminder,
 edits keep the old wording in `history`, and `Data/Notes/notes.json` replaces the old text file (your `notes.txt` is imported once, then left alone).
 
-**Smart times** (`Backend/TimeParse.py`) - "5 o'clock", "5 pm", "five thirty", "half past five", "in an hour and a half", "tomorrow at 7", "on 14 october",
+**Smart times** (`Backend/productivity/TimeParse.py`) - "5 o'clock", "5 pm", "five thirty", "half past five", "in an hour and a half", "tomorrow at 7", "on 14 october",
 "friday at 6". With no AM/PM the nearest time still ahead is used (4 PM + "5 o'clock" = 5 PM today; 6 PM + "5 o'clock" = tomorrow). Say "today" for a time that
 already passed and Jarvis asks instead of guessing. Alarms ("wake me up at 7") lean AM.
 
@@ -204,22 +281,21 @@ pip install -r requirements.txt
 python main.py              (add --hidden to start in the tray)
 ```
 Or double-click `run_jarvis.bat` (installs, starts, and restarts after a hard crash).
-Then open **Settings > AI**, paste a Groq and/or Cohere key and press **Test**.
+On the first start Jarvis downloads its own offline AI by itself (about 430 MB, once). Optionally add a free Groq key in **Settings > AI** for cloud conversation.
 
 ## Summon it
 Say **"Jarvis ..."** or **"Null ..."**, press **Ctrl+Alt+J** (listen) / **Ctrl+Alt+K** (type), click the orb, or use the tray icon.
 **Dynamic Island:** a small pill is always at the top of your screen (Settings > Island: *Always show the mini island*). Click it to chat; double-click it to open the main window.
 
 ## AI: providers, fallback, local
-* Roles: **Cohere** is preferred for understanding commands, **Groq** for chat (change in Settings). Either falls back to the other,
-  then to **Ollama** (local), then OpenAI-compatible if set.
-* **Model discovery:** the app asks each provider which models YOUR key can use - no more hard-coded names that return 404.
-* **Fallback error counter:** per-provider ok/failed counts, last error and an automatic cooldown (a failing provider is skipped for a few
-  minutes instead of slowing every request). See Settings > AI, the title-bar AI pill, or say "AI status". Chat bubbles show "via Cohere - backup".
+* **Jarvis AI (on this PC)** is the default and is set up automatically: the Quick model understands commands; add Balanced or Smart on the
+  Local AI page for better offline conversation.
+* **Groq** (free key at console.groq.com) and one **OpenAI-compatible** service are optional cloud AIs; **Ollama** is used if it is running.
+* **Automatic switching:** commands stay on the PC; conversation uses the cloud when online, the PC otherwise. A failing AI is paused for a few
+  minutes (cooldown) and the next one answers. See the title-bar AI pill, Settings > AI > Diagnostics, or say "AI status".
 * **Groq 404 `model_not_found`** for every model means the key's *project* has no model access: console.groq.com > Settings > Limits
   (enable models) or create a key in another project. Settings > AI > Test tells you exactly this.
-* **Local AI:** Settings > AI > Local AI: start Ollama, see your hardware-based recommendation, download a model, set "Where AI runs" to Local only.
-  Say "use local AI" / "use cloud AI" any time.
+* Say "use local AI" / "use cloud AI" / "use automatic AI" any time.
 
 ## Microphone (one source of truth)
 A single audio hub owns the mic. States everywhere in the UI: **Off** (device released) / **On** / **Listening** / **Problem**.
@@ -248,11 +324,13 @@ old ones; closing an app only asks it to close; Lock and Sleep are the only powe
 protected (see *System protection* above). Resetting an orb / island option only changes that setting - never your content.
 
 ## Troubleshooting
+If Jarvis ever closes by itself, send `%LOCALAPPDATA%\\Jarvis\\Data\\Logs\\crash.log` and `jarvis.log` - they name the exact cause.
 Logs: `%LOCALAPPDATA%\\Jarvis\\Data\\Logs\\jarvis.log`; native crashes: `...\\Data\\Logs\\crash.log`. PyAudio on Windows: `pip install pipwin && pipwin install pyaudio`.
 
 ## Optional packages
 * `winrt-*` (in requirements.txt): richer "now playing" (cover art, position, seek, real prev / next). Without them the title comes from window titles.
 * `huggingface_hub`: the best image route (all Hugging Face providers); without it plain HTTPS to the hf-inference router is used, then Pollinations.
+* `faster-whisper` is no longer needed: Whisper runs through the downloadable whisper.cpp engine (Settings > Voice, or the Local AI page).
 * Audio ducking and the beat wave need `pycaw` + `comtypes` (Windows).
 
 ## Tests
@@ -263,7 +341,4 @@ Windows-only calls (media session, mixer, window management) can't run on other 
 guarded and log instead of crashing if a Windows API refuses.
 
 ## Where things live
-`Backend/Agent.py` the loop - `Backend/Tools.py` the tools - `Backend/LLM.py` providers + tool calling - `Backend/Ducking.py` - `Backend/NowPlaying.py` -
-`Backend/ImageGeneration.py` - `Backend/Safety.py` - `Frontend/GUI/island.py` + `islandchat.py` + `islandwidgets.py` - `orbs.py` + `glass.py` + `orbopts.py` -
-`designer.py` (Customize cards) - `virtualchat.py` - `dotmatrix.py` - `Backend/Secrets.py` (sealed keys) - `Backend/TempClean.py` - `Backend/Startup.py` -
-`Backend/Eco.py` + `Frontend/GUI/ecogov.py` + `idle.py` (power / RAM).
+See *Project layout* in the v5 notes at the top.

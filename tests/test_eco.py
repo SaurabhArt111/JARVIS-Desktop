@@ -6,7 +6,7 @@ from PyQt5.QtCore import QTimer
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QWidget
 
-from Backend import Config, Eco
+from Backend.core import Config, Eco
 
 
 @pytest.fixture(scope="module")

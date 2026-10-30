@@ -4,9 +4,10 @@ import datetime as dt
 
 import pytest
 
-from Backend import Agent, LLM, Scheduler, Tools
-from Backend.LLM import AIMessage, ToolCall
-from Backend.Result import Result
+from Backend.ai import Agent, LLM, Tools
+from Backend.productivity import Scheduler
+from Backend.ai.LLM import AIMessage, ToolCall
+from Backend.core.Result import Result
 
 
 class Ctx:

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 import pytest
 
-from Backend import NowPlaying as NP
+from Backend.integrations import NowPlaying as NP
 
 
 @pytest.mark.parametrize("proc,title,expected", [
@@ -30,7 +30,7 @@ def test_position_advances_while_playing_but_never_past_the_end():
 
 
 def test_the_media_tool_answers_which_song_is_playing(monkeypatch):
-    from Backend import Tools
+    from Backend.ai import Tools
     monkeypatch.setattr(NP, "get_track", lambda *a, **k: NP.Track(title="Faded", artist="Alan Walker", app="Spotify", status="playing"))
     out = Tools.execute("media", {"action": "now_playing"}, object())
     assert out.ok and "Faded" in out.text and "Alan Walker" in out.text and out.result.card["type"] == "music" and out.info
@@ -41,17 +41,17 @@ def test_the_media_tool_answers_which_song_is_playing(monkeypatch):
 # ------------------------------------------------------------------------------------------- video detection (StreamSync)
 def _world(monkeypatch, wins):
     """Two displays and the given windows, as Windows' window list would report them."""
-    from Backend import WindowControl as WC
+    from Backend.system import WindowControl as WC
     mons = [WC.Monitor(1, "A", 0, 0, 1920, 1080, 0, 0, 1920, 1040, True), WC.Monitor(2, "B", 1920, 0, 2560, 1440, 1920, 0, 2560, 1392)]
     monkeypatch.setattr(NP, "IS_WIN", True)
     monkeypatch.setattr(WC, "list_windows", lambda include_minimized=True: wins)
     monkeypatch.setattr(WC, "list_monitors", lambda fresh=False: mons)
-    from Backend import Media
+    from Backend.integrations import Media
     monkeypatch.setattr(Media, "playing_processes", lambda max_age=0.0: ["chrome"])
 
 
 def _win(hwnd, title, process, monitor, rect, active=False):
-    from Backend import WindowControl as WC
+    from Backend.system import WindowControl as WC
     return WC.Win(hwnd, title, process, 100 + hwnd, monitor, False, False, active, rect)
 
 
@@ -87,7 +87,7 @@ def test_music_is_never_a_video(monkeypatch):
 
 
 def test_a_player_that_does_not_talk_to_windows_is_found_by_its_sound(monkeypatch):
-    from Backend import Media
+    from Backend.integrations import Media
     _world(monkeypatch, [_win(5, "movie.mkv - Some Player", "someplayer", 1, (0, 0, 1920, 1080), active=True),
                          _win(6, "Docs", "winword", 1, (0, 0, 1920, 1080))])
     monkeypatch.setattr(Media, "playing_processes", lambda max_age=0.0: ["someplayer"])
@@ -114,7 +114,7 @@ def test_a_fullscreen_game_is_recognised_from_windows_own_state_even_when_quiet(
 
 
 def test_taskbar_style_falls_back_to_the_windows_settings():
-    from Frontend.GUI import taskbarstyle as T
+    from Frontend.GUI.island import taskbarstyle as T
     st = T.current(None)
     assert st["rgb"] == T.DARK_RGB and not st["light"] and 200 < st["alpha"] <= 255 and not st["sampled"]
     assert T.lightness((243, 243, 243)) > 150 > T.lightness((32, 32, 32))

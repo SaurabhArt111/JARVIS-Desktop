@@ -65,6 +65,11 @@ class Engine(QObject):
                                   on_command=g(self._on_heard), on_nospeech=g(self._on_nospeech),
                                   on_error=g(lambda m: self._note("mic", "error", "Microphone", m, 20)),
                                   on_wake_status=g(lambda s: self.wakeStatus.emit(s)))
+        try:
+            from Backend import Features
+            Features.hooks["audio"] = self.hub.reload            # a downloaded speech / wake engine is picked up without a restart
+        except Exception:
+            pass
         LLM.listeners.append(self._on_llm_event)
         Health.on_change(lambda name, snap: self.aiHealth.emit(Health.snapshot()))
         TextToSpeech.warmup()
@@ -519,6 +524,8 @@ class Engine(QObject):
             self.scheduler.shutdown()
             TextToSpeech.stop()
             Ducking.shutdown()
+            from Backend import Runner
+            Runner.stop_all()                                  # the local AI / speech helper programs end with Jarvis
             self._pool.shutdown(wait=False, cancel_futures=True)
         except Exception:
             pass

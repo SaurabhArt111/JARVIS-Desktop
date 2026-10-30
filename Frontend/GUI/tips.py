@@ -8,7 +8,7 @@ from PyQt5.QtCore import QEvent, QObject, QPoint, QRectF, Qt, QTimer
 from PyQt5.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
 from PyQt5.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
-from . import theme
+from Frontend.GUI import theme
 
 
 class _Bubble(QWidget):

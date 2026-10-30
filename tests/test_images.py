@@ -4,7 +4,8 @@ import time
 import pytest
 import requests
 
-from Backend import Config, ImageGeneration as IG
+from Backend.core import Config
+from Backend.integrations import ImageGeneration as IG
 
 
 class Resp:

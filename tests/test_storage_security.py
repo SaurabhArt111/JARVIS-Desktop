@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from Backend import Config, Secrets
+from Backend.core import Config, Secrets
 
 
 # ------------------------------------------------------------------------------------------------ where the data lives

@@ -12,7 +12,7 @@ import sys
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import QColorDialog, QFileDialog
 
-from . import theme
+from Frontend.GUI import theme
 
 
 def dark_title_bar(widget):

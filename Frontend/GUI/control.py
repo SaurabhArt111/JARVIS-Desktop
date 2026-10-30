@@ -310,7 +310,7 @@ class ControlPage(QWidget):
         hint.setProperty("role", "muted"); hint.setFont(theme.font(9.5)); root.addWidget(hint)
 
         self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.NoFrame)
-        self.host = QWidget(); self.host.setStyleSheet("background:transparent;")
+        self.host = QWidget(); self.host.setObjectName("scrollhost"); self.host.setStyleSheet("QWidget#scrollhost{background:transparent;}")
         self.lanes = QHBoxLayout(self.host); self.lanes.setContentsMargins(0, 0, 0, 0); self.lanes.setSpacing(14)
         self.scroll.setWidget(self.host)
         root.addWidget(self.scroll, 1)

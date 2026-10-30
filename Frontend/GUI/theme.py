@@ -70,7 +70,7 @@ def apply(mode="System", accent="Blue", font_size="Medium"):
 def island_pal() -> dict:
     """Palette of the Dynamic Island. Default: always black, like on iPhone. "Theme" look: follows Light / Dark."""
     try:
-        from Backend import Config
+        from Backend.core import Config
         follow = Config.get("IslandTheme", "Black").strip().lower() in ("theme", "match", "match app", "auto")
     except Exception:
         follow = False

@@ -155,13 +155,34 @@ class _PyAudioSource:
 
 
 _whisper = None
+_fw_missing = False
+_warned = set()
+
+
+def _warn_once(key, msg, *a):
+    if key not in _warned:
+        _warned.add(key)
+        log.warning(msg, *a)
 
 
 def transcribe(pcm: bytes) -> str:
-    """Speech -> text. Google by default, optional offline faster-whisper (STTEngine=whisper)."""
-    global _whisper
+    """Speech -> text. Google by default; STTEngine=whisper runs offline: the whisper.cpp Jarvis downloads itself (Backend/WhisperLocal.py),
+    or the faster-whisper Python package when that is installed; if neither works the Google service is the fallback."""
+    global _whisper, _fw_missing
     if Config.get("STTEngine", "google").lower() == "whisper":
         try:
+            from Backend import WhisperLocal
+            if WhisperLocal.ready():
+                t0 = time.time()
+                text = WhisperLocal.transcribe(pcm, RATE)
+                Health.ok("stt", (time.time() - t0) * 1000)
+                return text
+        except Exception as e:
+            Health.fail("stt", f"Whisper failed: {e}", "error")
+            _warn_once("wcpp", "Local Whisper failed (%s); trying the next speech engine", e)
+        try:
+            if _fw_missing:
+                raise ImportError("faster-whisper is not installed")
             if _whisper is None:
                 from faster_whisper import WhisperModel
                 _whisper = WhisperModel(Config.get("WhisperModel", "base.en"), device="cpu", compute_type="int8",
@@ -171,8 +192,11 @@ def transcribe(pcm: bytes) -> str:
             Health.ok("stt")
             return " ".join(s.text for s in segs).strip()
         except Exception as e:
-            Health.fail("stt", f"Whisper failed: {e}", "error")
-            log.warning("Whisper STT failed (%s); using Google", e)
+            if isinstance(e, ImportError):
+                _fw_missing = True
+            else:
+                Health.fail("stt", f"Whisper failed: {e}", "error")
+            _warn_once("fw", "Offline speech recognition is not ready (%s); using Google. Turn it on in Settings > Voice to download it.", e)
     import speech_recognition as sr
     lang = Config.get("SpeechLocale") or ("en-IN" if Config.get("InputLanguage", "en") == "en" else Config.get("InputLanguage"))
     t0 = time.time()

@@ -2,7 +2,8 @@
 import contextlib
 import time
 
-from Backend import Config, Ducking
+from Backend.core import Config
+from Backend.voice import Ducking
 
 
 class FS(Ducking.Session):

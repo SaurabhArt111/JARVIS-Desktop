@@ -151,7 +151,7 @@ class ChatView(QScrollArea):
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.host = QWidget(); self.host.setStyleSheet("background: transparent;")
+        self.host = QWidget(); self.host.setObjectName("scrollhost"); self.host.setStyleSheet("QWidget#scrollhost{background:transparent;}")
         self.lay = QVBoxLayout(self.host); self.lay.setContentsMargins(10, 14, 10, 14); self.lay.setSpacing(8)
         self.lay.addStretch(1)
         self.setWidget(self.host)

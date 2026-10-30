@@ -15,3 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from PyQt5.QtWidgets import QApplication  # noqa: E402
 
 _qapp = QApplication.instance() or QApplication([])
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _isolated_timers(tmp_path, monkeypatch):
+    """Running timers are saved to a file; keep each test's timers to itself."""
+    from Backend.productivity import Scheduler
+    monkeypatch.setattr(Scheduler, "TIMERS_PATH", tmp_path / "timers.json")

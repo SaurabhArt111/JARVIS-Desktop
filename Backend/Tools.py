@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
-from Backend import Automation, Config, Notes, Safety, SystemControl as SC, TimeParse as TP, WindowControl as WC
+from Backend import Agenda, Automation, Config, Notes, Safety, Scheduler as Sch, SystemControl as SC, Tasks, TimeParse as TP, WindowControl as WC
 from Backend.Config import CONTENT_DIR, log
 from Backend.Result import Result
 
@@ -186,10 +186,12 @@ def t_reminder(args, ctx) -> Outcome:
             if r["text"].lower() == text.lower() and r["when"] == when.isoformat(timespec="minutes"):
                 return Outcome(True, f"That reminder already exists (id={r['id']}): {text}, {TP.nice(when, now)}.",
                                Result(f"Reminder is already set for {TP.nice(when, now)}.", icon="bell", card=_rem_card([r], "Reminder", now)))
-        item = sched.add_reminder(when, text)
-        ctx.dialog.note_action(f"set reminder '{text}' for {TP.nice(when, now)}") if hasattr(ctx, "dialog") else None
-        return Outcome(True, f"Reminder saved (id={item['id']}): {text}, {TP.nice(when, now)}.",
-                       Result(f"Reminder set for {TP.nice(when, now)}.", icon="bell", card=_rem_card([item], "Reminder set", now)))
+        rep = Sch.clean_repeat(_a(args, "repeat", "recurrence"))
+        item = sched.add_reminder(when, text, repeat=rep)
+        rep_txt = f", repeating {Sch.REPEAT_NAMES[rep].lower()}" if rep else ""
+        ctx.dialog.note_action(f"set reminder '{text}' for {TP.nice(when, now)}{rep_txt}") if hasattr(ctx, "dialog") else None
+        return Outcome(True, f"Reminder saved (id={item['id']}): {text}, {TP.nice(when, now)}{rep_txt}.",
+                       Result(f"Reminder set for {TP.nice(when, now)}{rep_txt}.", icon="bell", card=_rem_card([item], "Reminder set", now)))
     if act in ("update", "reschedule", "edit", "move", "snooze"):
         r, why = _find_reminder(args, sched)
         if not r:
@@ -204,6 +206,9 @@ def t_reminder(args, ctx) -> Outcome:
         if _a(args, "text", "new_text"):
             r = sched.set_text(r["id"], _a(args, "text", "new_text")) or r
             did.append("text changed")
+        if _a(args, "repeat", "recurrence"):
+            r = sched.update_reminder(r["id"], repeat=_a(args, "repeat", "recurrence")) or r
+            did.append("repeat changed")
         if not did:
             return _fail("Tell me the new time or the new wording.", "bell")
         return Outcome(True, f"Reminder “{r['text']}” {' and '.join(did)}.", Result(f"Done - {' and '.join(did)}.", icon="bell", card=_rem_card([r], "Reminder updated", now)))
@@ -326,6 +331,140 @@ def t_note(args, ctx) -> Outcome:
     return Outcome(True, f"{len(notes)} note(s) shown, {total} in total (newest first):\n" + "\n".join(_note_line(n) for n in notes[:12]),
                    Result(f"You have {total} note{'s' if total != 1 else ''}.", icon="file-text",
                           card={"type": "items", "title": "Notes", "icon": "file-text", "items": [{"text": n["text"], "sub": ""} for n in notes[:6]]}), True)
+
+
+# ====================================================================================== tasks & agenda
+def _task_due(s, now):
+    """(due string | None, problem | None): '' for none, 'YYYY-MM-DD' for a day, 'YYYY-MM-DDTHH:MM' for a day and time."""
+    s = (s or "").strip()
+    if not s:
+        return "", None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s, None
+    w = _iso(s)
+    if w:
+        return w.isoformat(timespec="minutes"), None
+    p = TP.parse(s, now)
+    if not p.ok:
+        return None, f"I couldn't understand the date “{s}”."
+    return (p.when.isoformat(timespec="minutes") if p.has_time and not p.date_only else p.when.date().isoformat()), None
+
+
+def _task_line(t, now):
+    due = t.get("due") or ""
+    when = "" if not due else (" | due " + (TP.nice(dt.datetime.fromisoformat(due), now) if len(due) > 10 else dt.date.fromisoformat(due).strftime("%a %d %b")))
+    return f"id={t['id']} | {t['title']}{when} | {t.get('priority', 'normal')} priority | {'done' if t.get('status') == 'done' else 'open'}" + (f" | list {t['list']}" if t.get("list") else "")
+
+
+def _find_task(args):
+    tid = _a(args, "id", "task_id")
+    if tid:
+        t = Tasks.get(tid)
+        if t and not t.get("deleted"):
+            return t, None
+    q = _a(args, "query", "title_match", "which")
+    if q and q.lower() not in ("it", "last", "latest", "that", "this", "the task"):
+        hits = Tasks.find(q, include_done=True)
+        return (hits[0], None) if hits else (None, f"I couldn't find a task matching “{q}”.")
+    op = Tasks.open_tasks()
+    if len(op) == 1:
+        return op[0], None
+    allt = Tasks.all_tasks()
+    return (max(allt, key=lambda t: t.get("created", "")), None) if allt else (None, "You don't have any tasks.")
+
+
+def t_task(args, ctx) -> Outcome:
+    act = _a(args, "action", default="list").lower()
+    now = dt.datetime.now()
+    if act == "add":
+        title = _a(args, "title", "text", "task")
+        if not title:
+            return _fail("What is the task?", "check-square")
+        due, why = _task_due(_a(args, "due", "when", "date"), now)
+        if due is None:
+            return _fail(why, "check-square")
+        for t in Tasks.open_tasks():
+            if t["title"].lower() == title.lower() and (t.get("due") or "") == due:
+                return Outcome(True, f"That task already exists (id={t['id']}): {title}.", Result("That task is already on your list.", icon="check-square"))
+        t = Tasks.add(title, due, _a(args, "notes", "details"), _a(args, "priority", default="normal").lower(), _a(args, "list", "project"))
+        return Outcome(True, f"Task added (id={t['id']}): {_task_line(t, now)}.", Result(f"Added “{title}” to your tasks.", icon="check-square"))
+    if act in ("done", "complete", "finish", "check"):
+        t, why = _find_task(args)
+        if not t:
+            return _fail(why, "check-square")
+        Tasks.set_done(t["id"], True)
+        return Outcome(True, f"Marked “{t['title']}” as done.", Result(f"Done - “{t['title']}” is checked off.", icon="check-circle"))
+    if act in ("reopen", "undo", "uncheck"):
+        t, why = _find_task(args)
+        if not t:
+            return _fail(why, "check-square")
+        Tasks.set_done(t["id"], False)
+        return Outcome(True, f"Reopened “{t['title']}”.", Result(f"“{t['title']}” is open again.", icon="check-square"))
+    if act in ("update", "edit", "change", "move", "reschedule"):
+        t, why = _find_task(args)
+        if not t:
+            return _fail(why, "check-square")
+        due = None
+        if _a(args, "due", "when", "date"):
+            due, why = _task_due(_a(args, "due", "when", "date"), now)
+            if due is None:
+                return _fail(why, "check-square")
+        t2 = Tasks.update(t["id"], _a(args, "title", "text", "new_title") or None, due, _a(args, "notes", "details") or None,
+                          _a(args, "priority").lower() or None, _a(args, "list", "project") or None)
+        return Outcome(True, f"Task updated: {_task_line(t2, now)}.", Result("Task updated.", icon="check-square"))
+    if act in ("cancel", "remove", "delete"):
+        return _fail("I don't delete tasks. You can tick it off as done, or remove it yourself on the Productivity page.", "check-square")
+    which = _a(args, "filter", "status", "day", default="open").lower()
+    q = _a(args, "query")
+    tasks = Tasks.all_tasks()
+    today = now.date()
+    if which in ("done", "completed", "finished"):
+        tasks = [t for t in tasks if t.get("status") == "done"]
+    elif which == "overdue":
+        tasks = Tasks.overdue(today)
+    elif which == "today":
+        tasks = Tasks.due_on(today)
+    elif which == "tomorrow":
+        tasks = Tasks.due_on(today + dt.timedelta(days=1))
+    elif which != "all":
+        tasks = Tasks.open_tasks()
+    if _a(args, "list", "project"):
+        tasks = [t for t in tasks if t.get("list", "").lower() == _a(args, "list", "project").lower()]
+    if q:
+        hits = {t["id"] for t in Tasks.find(q, include_done=True)}
+        tasks = [t for t in tasks if t["id"] in hits]
+    tasks = sorted(tasks, key=Tasks.sort_key)
+    c = Tasks.counts(today)
+    if not tasks:
+        return Outcome(True, "No matching tasks.", Result("No tasks to show.", icon="check-square"), True)
+    return Outcome(True, f"{len(tasks)} task(s) ({c['open']} open, {c['overdue']} overdue):\n" + "\n".join(_task_line(t, now) for t in tasks[:15]),
+                   Result(f"You have {c['open']} open task{'s' if c['open'] != 1 else ''}" + (f", {c['overdue']} overdue." if c["overdue"] else "."), icon="check-square",
+                          card={"type": "items", "title": "Tasks", "icon": "check-square",
+                                "items": [{"text": t["title"], "sub": (t.get("due") or "")[:16].replace("T", " ") + (" · done" if t.get("status") == "done" else "")} for t in tasks[:6]]}), True)
+
+
+def t_agenda(args, ctx) -> Outcome:
+    """What is on the schedule: reminders, tasks with a due date and timers, for a day or the next days."""
+    now = dt.datetime.now()
+    day = _day(_a(args, "day", "date", default="today"), now) or now.date()
+    days = max(1, min(14, int(_a(args, "days", default=1) or 1)))
+    out = []
+    for i in range(days):
+        d = day + dt.timedelta(days=i)
+        es = Agenda.day(ctx.scheduler, d, include_done=False)
+        out.append((d, es))
+    late = Agenda.overdue(ctx.scheduler, now) if day <= now.date() else []
+    lines = []
+    for d, es in out:
+        lines.append(d.strftime("%A %d %b") + (" (today)" if d == now.date() else "") + ":" + ("" if es else " nothing scheduled"))
+        for e in es:
+            lines.append(f"  {'all day' if e['all_day'] else e['when'].strftime('%H:%M')} - {e['kind']}: {e['title']}" + (f" (repeats {e['repeat']})" if e["repeat"] else ""))
+    for e in late:
+        lines.append(f"  overdue task: {e['title']} (due {e['when'].date().isoformat()})")
+    total = sum(len(es) for _, es in out) + len(late)
+    spoken = "Nothing is scheduled." if not total else f"You have {total} thing{'s' if total != 1 else ''} on the schedule."
+    return Outcome(True, "\n".join(lines), Result(spoken, icon="calendar", card={"type": "items", "title": "Schedule", "icon": "calendar",
+                   "items": [{"text": e["title"], "sub": ("all day" if e["all_day"] else e["when"].strftime("%a %H:%M"))} for _, es in out for e in es][:6]}), True)
 
 
 # ====================================================================================== timers
@@ -721,7 +860,9 @@ def t_image(args, ctx) -> Outcome:
                           extra={"job": job.id}))
 
 
-_PAGES = {"home": "home", "chat": "chat", "displays": "control", "windows": "control", "control": "control", "device": "device", "commands": "skills",
+_PAGES = {"productivity": "productivity", "tasks": "productivity", "to-do": "productivity", "todo": "productivity", "planner": "productivity", "reminders": "productivity",
+          "notes": "productivity", "schedule": "productivity", "timers": "productivity", "local ai": "localai", "ai": "localai", "models": "localai", "add-ons": "localai",
+          "addons": "localai", "home": "home", "chat": "chat", "displays": "control", "windows": "control", "control": "control", "device": "device", "commands": "skills",
           "skills": "skills", "customize": "customize", "customise": "customize", "settings": "settings"}
 
 
@@ -731,7 +872,7 @@ def t_jarvis(args, ctx) -> Outcome:
     if act in ("goto_page", "open_page", "show_page"):
         key = _PAGES.get(val)
         if not key:
-            return _fail("Pages: home, chat, displays, device, commands, customize, settings.", "layout")
+            return _fail("Pages: home, chat, productivity (tasks, reminders, notes, timers, schedule), local ai, displays, device, commands, customize, settings.", "layout")
         return Outcome(True, f"Opened the {val} page.", Result(f"Opening the {val} page.", icon="layout", extra={"goto": key}))
     if act in ("mic_on", "mic_off"):
         ctx.set_mic(act == "mic_on")
@@ -793,7 +934,15 @@ SCHEMAS = [
        "whether a reminder exists at a time; update (id or query; new when and/or text); done; cancel. Times: ISO like 2026-10-16T15:30 or plain words like '5 pm'.",
        {"action": _s("add | list | update | done | cancel"), "text": _s("What to remind (add) or new wording (update)"), "when": _s("Time for add/update"),
         "id": _s("Reminder id from a previous list"), "query": _s("Words from the reminder"), "day": _s("Filter for list"), "time": _s("HH:MM filter for list"),
-        "include_done": {"type": "boolean", "description": "Also show reminders that already went off"}}, ["action"]),
+        "include_done": {"type": "boolean", "description": "Also show reminders that already went off"},
+        "repeat": _s("add/update: daily | weekdays | weekly | monthly (leave empty for a one-off)")}, ["action"]),
+    _t("task", "To-do tasks (separate from reminders: no alarm, just a list with optional due date). add (title; due optional: 'friday', 'tomorrow 5pm', 2026-11-02; "
+       "priority low|normal|high; list e.g. Work; notes); list (filter open|today|tomorrow|overdue|done|all; query; list); done / reopen / update (id or query). "
+       "You can't delete tasks - the user does that on the Productivity page.",
+       {"action": _s("add | list | done | reopen | update"), "title": _s("Task title (add) or new title (update)"), "due": _s("Due day or time"), "priority": _s("low | normal | high"),
+        "list": _s("List name"), "notes": _s("Details"), "id": _s("Task id from a previous list"), "query": _s("Words from the task"), "filter": _s("For list")}, ["action"]),
+    _t("agenda", "What is on the schedule (reminders + tasks with a due date + timers) for a day or the next few days. Use for 'what's on today / tomorrow / this week'.",
+       {"day": _s("today | tomorrow | YYYY-MM-DD"), "days": {"type": "integer", "description": "How many days from `day` (1-14)"}}),
     _t("note", "Notes. add (text; remind_at optional makes it a reminder too); list (query optional to search); edit (replace text); append (add to a note); "
        "remind (turn a note into a reminder). Without id the newest note is used.",
        {"action": _s("add | list | edit | append | remind"), "text": _s("Note text"), "id": _s("Note id"), "query": _s("Search words"), "remind_at": _s("Time for a reminder")}, ["action"]),
@@ -820,18 +969,18 @@ SCHEMAS = [
        {"action": _s("goto_page | mic_on | mic_off | mute_voice | unmute_voice | ai_mode | startup_on | startup_off | show_widget"), "value": _s("Page, mode or widget name")}, ["action"]),
 ]
 
-HANDLERS = {"open": t_open, "close": t_close, "play": t_play, "media": t_media, "window": t_window, "system": t_system, "reminder": t_reminder, "note": t_note,
+HANDLERS = {"open": t_open, "close": t_close, "play": t_play, "media": t_media, "window": t_window, "system": t_system, "reminder": t_reminder, "task": t_task, "agenda": t_agenda, "note": t_note,
             "timer": t_timer, "web_search": t_web_search, "search_in_browser": t_search_in_browser, "weather": t_weather, "message": t_message, "call": t_call,
             "save_document": t_save_document, "image": t_image, "keyboard": t_keyboard, "calculate": t_calculate, "jarvis": t_jarvis}
 
-ACTION_TOOLS = {"open", "close", "play", "window", "system", "message", "call", "save_document", "image", "keyboard", "search_in_browser", "jarvis", "timer", "reminder", "note", "media"}
+ACTION_TOOLS = {"open", "close", "play", "window", "system", "message", "call", "save_document", "image", "keyboard", "search_in_browser", "jarvis", "timer", "reminder", "note", "media", "task"}
 
 
 _LEAD = r"^\W*(?:(?:hey|ok|okay|hi|yo)[\s,]+)?(?:jarvis[\s,]+)?(?:please[\s,]+)?(?:(?:can|could|would|will) you[\s,]+(?:please[\s,]+)?)?(?:go ahead and[\s,]+)?"
 _DO = re.compile(_LEAD + r"(?:open|launch|close|quit|play|pause|resume|skip|next|previous|mute|unmute|set|turn|raise|lower|increase|decrease|remind|snap|"
                  r"minimi[sz]e|maximi[sz]e|take|lock|put|move|switch|type|press|scroll|send|call|start|save|generate|draw|add|stop|show)\b|"
                  r"^\W*(?:make|create)\s+(?:me\s+)?(?:a|an|the)?\s*(?:note|image|picture|photo|reminder|timer|alarm|screenshot)\b", re.I)
-_ASK = re.compile(r"\b(?:my|the)\s+(?:reminders?|notes?|timers?|battery|clipboard|windows|displays?|pc|computer|system|cpu|ram|memory|disk|gpu)\b|"
+_ASK = re.compile(r"\b(?:my|the)\s+(?:reminders?|notes?|timers?|tasks?|to-?dos?|agenda|schedule|battery|clipboard|windows|displays?|pc|computer|system|cpu|ram|memory|disk|gpu)\b|"
                   r"\b(?:which|what)(?:'s|\s+is|\s+song|\s+music)?\s+(?:song|music|track|playing)\b|\bwhat(?:'s|\s+is)\s+(?:playing|on my)\b|\bweather\b|"
                   r"\b(?:is|are) there (?:any|a)\s+(?:reminders?|alarm|notes?)\b|\bany (?:reminders?|alarms?)\b", re.I)
 

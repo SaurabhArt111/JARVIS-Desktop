@@ -7,9 +7,40 @@ from PyQt5.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSiz
 from PyQt5.QtGui import (QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient)
 from PyQt5.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
-from .idle import gate
-from . import icons, theme
-from .theme import col
+from Frontend.GUI.idle import gate
+from Frontend.GUI import icons, theme
+from Frontend.GUI.theme import col
+
+_GRAVE = None
+
+
+def discard(w):
+    """Take a widget off the screen now and free it safely later.
+    Never `setParent(None)`: that hands the widget to Python, which frees it at once - and if the click that asked for the refresh is
+    still running inside that widget, Jarvis crashes (closes without a word on Windows). Parking it under a hidden holder keeps Qt
+    the owner until deleteLater runs."""
+    global _GRAVE
+    if w is None:
+        return
+    try:
+        if _GRAVE is None:
+            _GRAVE = QWidget()
+            _GRAVE.hide()
+        w.hide()
+        w.setParent(_GRAVE)
+        w.deleteLater()
+    except RuntimeError:                     # already gone
+        pass
+
+
+def clear_layout(lay):
+    """Empty a layout (nested layouts too) with discard()."""
+    while lay.count():
+        it = lay.takeAt(0)
+        if it.widget() is not None:
+            discard(it.widget())
+        elif it.layout() is not None:
+            clear_layout(it.layout())
 
 
 # ================================================================ cards
@@ -121,7 +152,7 @@ class NavButton(QAbstractButton):
         self.setCheckable(True)
         self.setToolTip(tip)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(68, 62)
+        self.setFixedSize(68, 56)
         self._hover = False
 
     def enterEvent(self, e):
@@ -140,9 +171,9 @@ class NavButton(QAbstractButton):
         elif self._hover:
             p.setBrush(col("hover")); p.setPen(Qt.NoPen); p.drawRoundedRect(r, 14, 14)
         c = theme.C["accent"] if on else (theme.C["text"] if self._hover else theme.C["muted"])
-        p.drawPixmap((self.width() - 22) // 2, 10, icons.pixmap(self._name, c, 22, 2.0 if not on else 2.2))
+        p.drawPixmap((self.width() - 22) // 2, 8, icons.pixmap(self._name, c, 22, 2.0 if not on else 2.2))
         p.setPen(QColor(c)); p.setFont(theme.font(8.5, on))
-        p.drawText(QRectF(0, 36, self.width(), 18), Qt.AlignCenter, self._label)
+        p.drawText(QRectF(0, 32, self.width(), 18), Qt.AlignCenter, self._label)
 
 
 class Switch(QAbstractButton):
@@ -187,7 +218,7 @@ _STATE_KEY = {"idle": "accent", "listening": "accent", "thinking": "accent2", "s
 
 
 # The orbs (Glass lives in glass.py; Aura / Reactor / Particles + make_orb in orbs.py) are re-exported here for older imports.
-from .orbs import AuraOrb, Orb, ParticleOrb, ReactorOrb, make_orb          # noqa: E402,F401
+from Frontend.GUI.visuals.orbs import AuraOrb, Orb, ParticleOrb, ReactorOrb, make_orb          # noqa: E402,F401
 
 
 # ============================================================ data widgets

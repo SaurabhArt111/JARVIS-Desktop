@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Decides, a few times a minute, whether Jarvis is "in the background" (see Backend/Eco.py) and switches the process accordingly."""
+"""Decides, a few times a minute, whether Jarvis is "in the background" (see Backend/core/Eco.py) and switches the process accordingly."""
 from PyQt5.QtCore import QObject, QTimer
 
-from Backend import Config, Eco
+from Backend.core import Config, Eco
 
 TICK_S = 4
 TRIM_EVERY_S = 600           # while in the background, hand unused RAM back every 10 minutes

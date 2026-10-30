@@ -20,8 +20,8 @@ from pathlib import Path
 from PyQt5.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, Qt
 from PyQt5.QtGui import (QBrush, QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
 
-from Backend import Config
-from Backend.Config import DATA_DIR, GRAPHICS_DIR, ROOT, log
+from Backend.core import Config
+from Backend.core.Config import DATA_DIR, GRAPHICS_DIR, ROOT, log
 
 APPICON_DIR = DATA_DIR / "Icons"
 STYLES = ["Orb", "Glass", "Reactor", "Particles", "Aura", "Classic", "Custom"]
@@ -33,7 +33,7 @@ _cache = {}
 
 # ------------------------------------------------------------------------------------------------ colours
 def _accent():
-    from . import theme
+    from Frontend.GUI import theme
     if Config.flag("AppIconFollowAccent", True):
         d, _l, a2 = theme.ACCENTS.get(Config.get("Accent", "Blue"), theme.ACCENTS["Blue"])
         return QColor(d), QColor(a2)

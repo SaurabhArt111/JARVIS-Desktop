@@ -5,7 +5,7 @@ import types
 
 import pytest
 
-from Backend import Config, Startup
+from Backend.core import Config, Startup
 
 
 class FakeReg:
@@ -111,9 +111,9 @@ def test_not_windows_is_a_polite_no(monkeypatch):
 
 def test_main_and_settings_and_voice_are_wired():
     import inspect
-    from Backend import Tools
+    from Backend.ai import Tools
     src = open("main.py", encoding="utf-8").read()
     assert "--startup" in src and "Startup.wait_for_desktop" in src and "_sync_startup" in src
-    assert "StartWithWindows" in open("Frontend/GUI/settings.py", encoding="utf-8").read()
+    assert "StartWithWindows" in open("Frontend/GUI/pages/settings.py", encoding="utf-8").read()
     assert "startup_on" in inspect.getsource(Tools.t_jarvis)
     assert Config.DEFAULTS["StartWithWindows"] == "On"

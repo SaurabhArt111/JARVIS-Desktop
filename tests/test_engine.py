@@ -5,9 +5,11 @@ import time
 import pytest
 from PyQt5.QtCore import QCoreApplication
 
-from Backend import Config, LLM, TextToSpeech, Tools
-from Backend.LLM import AIMessage, LLMError, ToolCall
-from Backend.Result import Result
+from Backend.core import Config
+from Backend.ai import LLM, Tools
+from Backend.voice import TextToSpeech
+from Backend.ai.LLM import AIMessage, LLMError, ToolCall
+from Backend.core.Result import Result
 
 
 @pytest.fixture(scope="module")
@@ -19,7 +21,7 @@ def app():
 def engine(app, monkeypatch):
     monkeypatch.setattr(TextToSpeech, "warmup", lambda *a, **k: None)
     monkeypatch.setattr(TextToSpeech, "speak", lambda *a, **k: True)
-    from Backend.Engine import Engine
+    from Backend.core.Engine import Engine
     e = Engine()
     yield e
     e.shutdown()
@@ -98,3 +100,30 @@ def test_mute_state_is_remembered_and_announced(engine, app):
     assert not engine.muted and engine.island_voice()
     engine.set_island_voice(False)
     assert not engine.island_voice()
+
+
+def test_interrupting_jarvis_stops_its_voice_and_tells_the_ai(engine, monkeypatch):
+    stopped = []
+    monkeypatch.setattr(TextToSpeech, "stop", lambda: stopped.append(1))
+    engine._on_barge()
+    assert stopped and engine._was_interrupted()
+    assert "interrupted" in engine._world()
+
+
+def test_a_spoken_answer_keeps_the_mic_open_for_a_follow_up(engine, app, monkeypatch):
+    armed = []
+    monkeypatch.setattr(engine.hub, "arm_command", lambda seconds=8.0, quiet=False: armed.append((seconds, quiet)))
+    monkeypatch.setattr(engine.hub, "enabled", True)
+    monkeypatch.setattr(LLM, "chat_tools", lambda *a, **k: AIMessage("It's sunny and 28 degrees.", []))
+    Config.save({"FollowUp": "On"})
+    collect(engine, app, "how's the weather", source="voice")
+    end = time.time() + 3
+    while not armed and time.time() < end:
+        app.processEvents(); time.sleep(0.02)
+    assert armed and armed[0] == (6.0, True)                     # a quiet follow-up window, no wake word needed
+    armed.clear()
+    Config.save({"FollowUp": "Off"})
+    collect(engine, app, "and tomorrow", source="voice")
+    time.sleep(1.0)
+    assert armed == []
+    Config.save({"FollowUp": "On"})

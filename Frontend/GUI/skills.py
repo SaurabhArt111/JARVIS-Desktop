@@ -278,7 +278,7 @@ class SkillsPage(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.host = QWidget()
-        self.host.setStyleSheet("background:transparent;")
+        self.host.setObjectName("scrollhost"); self.host.setStyleSheet("QWidget#scrollhost{background:transparent;}")
         self.flow = FlowLayout(self.host, 0, 14)
         self.host.setLayout(self.flow)
         self.scroll.setWidget(self.host)

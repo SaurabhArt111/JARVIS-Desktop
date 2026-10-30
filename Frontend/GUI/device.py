@@ -34,7 +34,7 @@ class DevicePage(QWidget):
             b = IconButton(ic, tip, 19, box=40); b.clicked.connect(fn); head.addWidget(b)
         root.addLayout(head)
         self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.NoFrame)
-        self.host = QWidget(); self.host.setStyleSheet("background:transparent;")
+        self.host = QWidget(); self.host.setObjectName("scrollhost"); self.host.setStyleSheet("QWidget#scrollhost{background:transparent;}")
         self.grid = QGridLayout(self.host); self.grid.setSpacing(16); self.grid.setContentsMargins(0, 0, 8, 0)
         self.grid.setColumnStretch(0, 1); self.grid.setColumnStretch(1, 1)
         self.scroll.setWidget(self.host)

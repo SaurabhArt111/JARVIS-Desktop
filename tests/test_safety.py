@@ -2,7 +2,8 @@
 """Terminals, Jarvis itself and the Windows folder are protected."""
 import pytest
 
-from Backend import Safety, Tools
+from Backend.core import Safety
+from Backend.ai import Tools
 
 
 @pytest.mark.parametrize("path,expected", [
@@ -46,5 +47,5 @@ def test_the_open_tool_refuses_paths_inside_windows():
 
 
 def test_find_file_never_returns_windows_paths():
-    from Backend import Automation
+    from Backend.system import Automation
     assert Automation.find_file("C:\\Windows\\System32\\cmd.exe") is None

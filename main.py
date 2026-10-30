@@ -31,8 +31,10 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from Backend import Config
-from Backend.Config import LOG_DIR, log
+from Backend.core import Config
+from Backend.core.Config import LOG_DIR, log
+from Backend.addons import Components as _Components
+_Components.activate_paths()                      # add-ons Jarvis installed itself (Components\py) can be imported
 
 if sys.platform == "win32":
     # Load ONNX Runtime before Qt initializes native libraries; importing it later can
@@ -48,9 +50,9 @@ if sys.platform == "win32":
 if sys.platform == "win32":
     # One safe home for COM: a single long-lived COM thread in the multithreaded apartment, and a finaliser for comtypes interface pointers
     # that never releases one from a foreign thread. This is what ends the "Windows fatal exception: access violation ... comtypes Release"
-    # crashes in Data/Logs/crash.log (see Backend/ComSafe.py). Done on the main thread, before Qt, so comtypes initialises COM here only.
+    # crashes in Data/Logs/crash.log (see Backend/core/ComSafe.py). Done on the main thread, before Qt, so comtypes initialises COM here only.
     try:
-        from Backend import ComSafe
+        from Backend.core import ComSafe
         ComSafe.install()
     except Exception:
         log.exception("Could not install the COM safety layer")
@@ -64,7 +66,7 @@ def _start_hidden() -> bool:
 
 
 if STARTUP:
-    from Backend import Startup
+    from Backend.core import Startup
     Startup.wait_for_desktop()                   # the Run entry fires before the desktop exists: wait for the taskbar (windowless, nobody sees it)
 
 from PyQt5.QtCore import QObject, Qt, QTimer
@@ -116,10 +118,10 @@ class Runtime(QObject):
 
     def __init__(self, app):
         super().__init__()
-        from Backend import Apps
-        from Backend.Engine import Engine
+        from Backend.system import Apps
+        from Backend.core.Engine import Engine
         from Frontend.GUI import theme
-        from Frontend.GUI.island import DynamicIsland
+        from Frontend.GUI.island.island import DynamicIsland
         from Frontend.GUI.main_window import MainWindow
         from Frontend.GUI.tips import TooltipManager
 
@@ -216,9 +218,9 @@ class Runtime(QObject):
         self._sync_startup()
 
     def _eco_start(self):
-        """Low power / low RAM when nothing is going on (Backend/Eco.py). Lowered priority for the first minute after login."""
+        """Low power / low RAM when nothing is going on (Backend/core/Eco.py). Lowered priority for the first minute after login."""
         try:
-            from Backend import Eco
+            from Backend.core import Eco
             from Frontend.GUI.ecogov import EcoGovernor
             if STARTUP:
                 Eco.gentle_start(60)
@@ -236,7 +238,7 @@ class Runtime(QObject):
     def _sync_startup(self):
         """Make the Windows login entry agree with the "Start with Windows" switch."""
         try:
-            from Backend import Startup
+            from Backend.core import Startup
             Startup.sync()
         except Exception:
             log.exception("could not update the start-with-Windows entry")
@@ -266,8 +268,24 @@ class Runtime(QObject):
         if Config.flag("GreetOnStart", True):
             hidden = _start_hidden()
             self.engine.greet(speak=Config.flag("SpeakGreeting", True) and not hidden)
-        if not self.engine.ai_ready():
-            QTimer.singleShot(2500, lambda: self.engine.notify.emit("warn", "AI not set up", "Open Settings > AI and add a free Groq or Cohere key, or set up local AI. Everything else works now."))
+        started = []
+        try:
+            from Backend.addons import Features
+            started = Features.auto_setup()              # the very first start: Jarvis fetches its own AI by itself (engine + Quick model)
+        except Exception:
+            log.exception("automatic AI setup failed to start")
+        if started:
+            QTimer.singleShot(2500, lambda: self.engine.notify.emit("info", "Setting up offline AI", "Downloading Jarvis' own AI in the background (about 430 MB, once). Everything else works now."))
+        elif not self.engine.ai_ready():
+            QTimer.singleShot(2500, lambda: self.engine.notify.emit("warn", "AI not set up", "Open the Local AI page to set up the offline AI, or add a free Groq key in Settings > AI. Everything else works now."))
+        else:
+            try:
+                import psutil
+                from Backend.ai import Interpreter
+                if psutil.virtual_memory().total >= 6 * 2**30:  # roomy PCs keep the Quick model ready from the start; small ones load it on the wake word
+                    QTimer.singleShot(8000, Interpreter.prime)
+            except Exception:
+                pass
 
     def quit(self):
         try:

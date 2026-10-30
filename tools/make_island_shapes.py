@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """One-off generator: converts the supplied island SVG paths (Notch.svg, Taskbar-Notch.svg, StreamSync-dy-island.svg) into
-normalized cubic-bezier data for Frontend/GUI/islandshapes.py.   usage: python tools/make_island_shapes.py <svg dir>"""
+normalized cubic-bezier data for Frontend/GUI/island/islandshapes.py.   usage: python tools/make_island_shapes.py <svg dir>"""
 import re
 import sys
 
@@ -86,5 +86,5 @@ if __name__ == "__main__":
     for name, (s, g) in (("STREAM_FILL", (s1, g1)), ("STREAM_RIM", (s2, g2))):
         ns, ng = norm(s, g, b)
         out += [f"{name} = ({ns!r}, {ng!r})"]
-    open("Frontend/GUI/islandshapes_data.py", "w", encoding="utf-8").write("\n".join(out) + "\n")
+    open("Frontend/GUI/island/islandshapes_data.py", "w", encoding="utf-8").write("\n".join(out) + "\n")
     print("written; aspects:", [l for l in out if "ASPECT" in l])

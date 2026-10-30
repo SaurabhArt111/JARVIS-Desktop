@@ -40,7 +40,7 @@ class LLMError(Exception):
         self.user_message, self.kind, self.provider, self.status = user_message, kind, provider, status
 
 
-NAMES = {"groq": "Groq", "cohere": "Cohere", "ollama": "Ollama (local)", "openai": "OpenAI"}
+NAMES = {"groq": "Groq", "cohere": "Cohere", "ollama": "Ollama (local)", "openai": "OpenAI", "builtin": "Built-in AI (local)"}
 _NON_CHAT = re.compile(r"whisper|tts|guard|embed|playai|orpheus|safeguard|compound|rerank|moderation|vision-preview|"
                        r"classify|summarize|arabic|translate|reasoning|vision", re.I)
 
@@ -555,8 +555,45 @@ class OpenAI(Provider):
         return msg
 
 
-PROVIDERS = {p.name: p for p in (Groq(), Cohere(), Ollama(), OpenAI())}
+class Builtin(Provider):
+    """Jarvis' own local AI (Backend/LocalLLM.py): a llama.cpp engine + GGUF models that Jarvis downloads and runs itself.
+    No account, no network, nothing leaves the PC. Which model answers (tiny 'fast' one or the bigger 'smart' one) is decided there."""
+    name = "builtin"
+    _KIND = {"setup": "model", "memory": "model", "model": "model", "engine": "network", "error": "error"}
+
+    def configured(self):
+        from Backend import LocalLLM
+        try:
+            return LocalLLM.engine.configured()
+        except Exception:
+            return False
+
+    def _ask(self, messages, tools, temperature, max_tokens, timeout, role, force=False):
+        from Backend import LocalLLM
+        try:
+            m, j = LocalLLM.engine.complete(role, messages, tools, temperature, max_tokens, timeout, force)
+        except LocalLLM.LocalError as e:
+            raise LLMError(e.user_message, self._KIND.get(e.kind, "error"), "builtin")
+        _tls.model = m.name
+        msg = ((j.get("choices") or [{}])[0]).get("message") or {}
+        return _calls_from_openai(msg), _strip_think(msg.get("content"))
+
+    def chat(self, messages, temperature, max_tokens, timeout, role):
+        calls, text = self._ask(messages, None, temperature, max_tokens, timeout, role)
+        if not text:
+            raise LLMError("The built-in model returned an empty answer.", "error", "builtin")
+        return text
+
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role, force=False):
+        calls, text = self._ask(messages, tools, temperature, max_tokens, timeout, role, force)
+        if not (calls or text):
+            raise LLMError("The built-in model returned an empty answer.", "error", "builtin")
+        return AIMessage(text, calls)
+
+
+PROVIDERS = {p.name: p for p in (Groq(), Cohere(), Ollama(), OpenAI(), Builtin())}
 _COOLDOWN = {"auth": 600, "access": 600, "quota": 1800, "rate": 45, "network": 20, "model": 120}
+_LOCAL = ("builtin", "ollama")
 
 
 def mode() -> str:
@@ -566,17 +603,25 @@ def mode() -> str:
     return "local" if Config.get("LLMProvider") == "ollama" else "auto"
 
 
-def order(role="chat"):
-    base = {"decision": ["cohere", "groq", "openai", "ollama"]}.get(role, ["groq", "cohere", "openai", "ollama"])
+
+def order(role="chat", simple=False):
+    """Providers to try, best first. `simple` = a short command ('open chrome'): the small built-in model is quicker than any round trip to the cloud."""
+    cloud = {"decision": ["cohere", "groq", "openai"]}.get(role, ["groq", "cohere", "openai"])
+    local = list(_LOCAL)
     pref = Config.get("DecisionProvider" if role == "decision" else "ChatProvider", "auto").lower()
-    if pref in PROVIDERS:
-        base = [pref] + [b for b in base if b != pref]
+    if pref in _LOCAL:
+        local = [pref] + [x for x in local if x != pref]
+    elif pref in cloud:
+        cloud = [pref] + [x for x in cloud if x != pref]
     m = mode()
     if m == "local":
-        return ["ollama"]
+        return local
     if m == "cloud":
-        return [b for b in base if b != "ollama"]
-    return base
+        return cloud
+    lf = Config.get("LocalFirst", "Auto").lower()
+    if pref in _LOCAL or role == "background" or lf == "on" or (simple and lf != "off"):
+        return local + cloud
+    return cloud + local
 
 
 def configured() -> bool:
@@ -588,20 +633,28 @@ def last() -> dict:
 
 
 def chat(messages, temperature=0.7, max_tokens=1024, timeout=25, role="chat") -> str:
-    return _dispatch(role, lambda p: p.chat(messages, temperature, max_tokens, timeout, role))
+    return _dispatch(role, lambda p: p.chat(messages, temperature, max_tokens, timeout, role), _is_simple(messages))
+
+
+def _is_simple(messages) -> bool:
+    try:
+        from Backend import LocalLLM
+        return LocalLLM.looks_simple(messages)
+    except Exception:
+        return False
 
 
 def chat_tools(messages, tools, temperature=0.3, max_tokens=900, timeout=30, role="agent", force=False) -> AIMessage:
     """One step of the agent loop: the AI answers with text, tool calls, or both. Provider fallback / cooldowns work exactly like chat().
     force=True asks the provider to REQUIRE a tool call (used when a request obviously needs one and the AI only talked)."""
-    return _dispatch(role, lambda p: p.chat_tools(messages, tools, temperature, max_tokens, timeout, role, force))
+    return _dispatch(role, lambda p: p.chat_tools(messages, tools, temperature, max_tokens, timeout, role, force), _is_simple(messages))
 
 
-def _dispatch(role, call):
+def _dispatch(role, call, simple=False):
     t_all = time.time()
     tried, failures = [], []
     for ignore_cooldown in (False, True):
-        for name in order(role):
+        for name in order(role, simple):
             p = PROVIDERS[name]
             if not p.configured():
                 continue
@@ -617,7 +670,7 @@ def _dispatch(role, call):
                 text = call(p)
                 ms = (time.time() - t0) * 1000
                 Health.ok(name, ms)
-                fallback = bool(failures) and name != order(role)[0]
+                fallback = bool(failures) and name != order(role, simple)[0]
                 if fallback:
                     Health.fell_back(name)
                     _emit({"type": "fallback", "to": name, "failed": [f[0] for f in failures if "cooling" not in f[1]],
@@ -646,8 +699,8 @@ def _dispatch(role, call):
         raise LLMError(" ".join(f"{m}" for _, m in real[:3]) + (" No other AI is available." if len(real) < 2 else ""), kind,
                        real[0][0])
     only_local = mode() == "local"
-    raise LLMError("Local AI mode is on, but Ollama isn't running or has no model. Open Settings > Local AI." if only_local else
-                   "No AI is connected yet. Add a free Groq or Cohere key in Settings > AI, or install Ollama for a local model.", "no_key")
+    raise LLMError("Local AI mode is on, but no local model is installed yet. Open Settings > Local AI and install the small starter model (about 400 MB)." if only_local else
+                   "No AI is connected yet. Open Settings > Local AI to install Jarvis' own offline model, or add a free Groq or Cohere key in Settings > AI.", "no_key")
 
 
 def diagnose(only=None):
@@ -658,7 +711,8 @@ def diagnose(only=None):
             continue
         row = {"provider": name, "label": NAMES[name], "configured": p.configured(), "ok": False, "detail": "", "models": [], "ms": 0}
         if not p.configured():
-            row["detail"] = "Ollama isn't running." if name == "ollama" else "No API key set."
+            row["detail"] = ("Ollama isn't running." if name == "ollama" else
+                             "Not installed yet - open Settings > Local AI." if name == "builtin" else "No API key set.")
             out.append(row)
             continue
         p.reset()

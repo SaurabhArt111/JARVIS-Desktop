@@ -8,7 +8,7 @@ from PyQt5.QtGui import QIcon, QImage, QPainter, QPixmap
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtWidgets import QApplication
 
-from Backend.Config import ICON_DIR
+from Backend.core.Config import ICON_DIR
 
 
 @lru_cache(maxsize=None)

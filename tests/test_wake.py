@@ -6,7 +6,8 @@ import types
 import numpy as np
 import pytest
 
-from Backend import Config, Wake
+from Backend.core import Config
+from Backend.voice import Wake
 
 
 class FakeModel:
