@@ -10,6 +10,10 @@ rem  Load ONNX Runtime first inside PyInstaller's helper process (see tools\pyi_
 rem  "Isolated subprocess crashed while importing package 'openwakeword'".
 set "PYTHONPATH=%~dp0tools\pyi_preload"
 
+rem  Porcupine (optional wake word with your access key): bundled with its DLL only when it is installed in this Python.
+set "EXTRA="
+python -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('pvporcupine') else 1)" >nul 2>nul && set "EXTRA=--collect-all pvporcupine"
+
 rem  Only the picture / voice resources are added as files; the Python code is found by PyInstaller itself.
 rem  .env is NOT added on purpose: it holds your keys, and anything inside the .exe can be read out of it.
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name JARVIS ^
@@ -17,7 +21,7 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed --name JARVIS ^
   --add-data "Frontend\Icons;Frontend\Icons" ^
   --add-data "Frontend\Graphics;Frontend\Graphics" ^
   --add-data "Frontend\Voice;Frontend\Voice" ^
-  --collect-data openwakeword ^
+  --collect-data openwakeword %EXTRA% ^
   main.py
 if errorlevel 1 goto :fail
 

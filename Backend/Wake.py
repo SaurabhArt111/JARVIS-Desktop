@@ -37,6 +37,16 @@ def is_dangling(text: str) -> bool:
     return bool(words) and (words[-1] in _DANGLING)
 
 
+_told = set()
+
+
+def _once(key: str, msg: str, *args) -> None:
+    """Tell the log something ONCE per run. The microphone is re-opened whenever settings change, and each re-open used to repeat the same line."""
+    if key not in _told:
+        _told.add(key)
+        log.info(msg, *args)
+
+
 class Porcupine:
     """Thin wrapper; fed 512-sample int16 frames by the AudioHub."""
 
@@ -54,8 +64,12 @@ class Porcupine:
             self.p = pvporcupine.create(access_key=key, **kw)
             self.frame_length = self.p.frame_length
             return True
+        except ImportError:
+            _once("porcupine-missing", "Porcupine has an access key but the 'pvporcupine' package is not installed - run:  pip install pvporcupine  "
+                                       "(until then the free OpenWakeWord / speech wake word is used)")
+            return False
         except Exception as e:
-            log.info("Porcupine not available (%s) - using speech wake word", e)
+            _once("porcupine-" + str(e)[:60], "Porcupine could not start (%s) - check the access key in Settings > Voice; using the next wake word method", e)
             return False
 
     def process(self, frame) -> bool:
@@ -104,14 +118,14 @@ class OpenWakeWord:
             self._np = np
             from openwakeword.model import Model
         except Exception as e:
-            log.info("OpenWakeWord not installed (%s) - pip install openwakeword", e)
+            _once("oww-missing", "OpenWakeWord not installed (%s) - pip install openwakeword", e)
             return False
         name = self._model_name()
         self.threshold = self.THRESHOLDS.get(Config.get("WakeSensitivity", "medium").lower(), 0.5)
         for attempt in (1, 2):
             try:
                 self.m = Model(wakeword_models=[name], inference_framework="onnx")
-                log.info("wake word: OpenWakeWord ready (%s, threshold %.2f)", name, self.threshold)
+                _once("oww-ready", "wake word: OpenWakeWord ready (%s, threshold %.2f)", name, self.threshold)
                 return True
             except Exception as e:
                 if attempt == 1 and name == "hey_jarvis":
@@ -122,7 +136,7 @@ class OpenWakeWord:
                         continue
                     except Exception as e2:
                         log.info("OpenWakeWord model download failed: %s", e2)
-                log.info("OpenWakeWord could not start (%s) - using speech wake word", e)
+                _once("oww-fail", "OpenWakeWord could not start (%s) - using speech wake word", e)
                 return False
         return False
 
@@ -161,8 +175,10 @@ def make_engine():
         p = Porcupine()
         if p.start():
             return p, "porcupine"
-    if pref in ("auto", "openwakeword"):
+    if pref in ("auto", "openwakeword", "porcupine"):               # "porcupine" that cannot start (no package / key) still gets the free engine before the speech fallback
         o = OpenWakeWord()
         if o.start():
             return o, "openwakeword"
+    if pref not in ("off", "speech"):
+        _once("speech-wake", "wake word: using speech recognition (sends short clips to Google). For an offline, low-power wake word: pip install openwakeword")
     return None, "off" if pref == "off" else "speech"

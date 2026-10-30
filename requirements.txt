@@ -29,9 +29,11 @@ huggingface_hub
 # Siri-style low-power wake word (free, offline): say "Hey Jarvis"
 openwakeword
 onnxruntime
+# Porcupine wake word - only used when PORCUPINE_ACCESS_KEY is set (Settings > Voice); harmless otherwise
+pvporcupine
 # Development (tests): pip install pytest
 # Optional - uncomment to enable
-# pvporcupine pvrecorder        # offline wake word (needs PORCUPINE_ACCESS_KEY)
+# pvrecorder                    # not needed: Jarvis feeds Porcupine from its own microphone stream
 # faster-whisper                # offline speech recognition (Settings > Voice > Speech recognition: whisper)
 # screen-brightness-control     # brightness on external monitors
 # pyttsx3                       # extra offline voice fallback

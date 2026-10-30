@@ -34,6 +34,10 @@ cloud **and local** AI with automatic fallback. Windows 10/11 is the primary tar
   `%LOCALAPPDATA%\Jarvis` and, on the first start, copies a `.env` it finds next to it. Still using auto-py-to-exe? Run `set PYTHONPATH=<project>\tools\pyi_preload`
   in the same terminal before starting it, and drop the `.env`, `Backend` and `tools` entries from "Additional files".
 
+* **"Porcupine not available (No module named 'pvporcupine')"** means an access key is set but the package is missing: `pip install pvporcupine` (now in
+  `requirements.txt`). Until then a chosen Porcupine falls back to the free OpenWakeWord before the speech method, and the note is logged once per run.
+* **`Data/` next to the program is no longer used** (see above). After the first start copied it, keep it only as a backup; the old `.env` should go.
+
 Things I could not test here (no Windows in the sandbox): the real Win32 calls (fullscreen detection, EcoQoS, DPAPI, registry). They are small, wrapped in
 try/except and covered by tests with fakes. Exclusive-fullscreen games (not borderless) hide every overlay on some systems - that is a Windows limit.
 

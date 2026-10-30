@@ -78,3 +78,19 @@ def test_without_the_package_it_falls_back_quietly(monkeypatch):
     monkeypatch.setitem(sys.modules, "openwakeword", None)           # import fails
     Config.save({"WakeEngine": "auto", "PORCUPINE_ACCESS_KEY": ""})
     assert Wake.make_engine() == (None, "speech")
+
+
+def test_porcupine_chosen_but_not_installed_falls_back_to_the_free_engine_and_says_so_once(monkeypatch, oww, caplog):
+    import logging
+    monkeypatch.setitem(sys.modules, "pvporcupine", None)                          # key set, package missing
+    Wake._told.clear()
+    Config.save({"WakeEngine": "porcupine", "PORCUPINE_ACCESS_KEY": "abcdefgh12345678"})
+    try:
+        with caplog.at_level(logging.INFO, logger="jarvis"):
+            for _ in range(3):                                                     # the microphone is re-opened by every settings change
+                eng, name = Wake.make_engine()
+                assert name == "openwakeword" and eng is not None
+        msgs = [r.getMessage() for r in caplog.records if "pvporcupine" in r.getMessage()]
+        assert len(msgs) == 1 and "pip install pvporcupine" in msgs[0]
+    finally:
+        Config.save({"WakeEngine": "auto", "PORCUPINE_ACCESS_KEY": ""})
