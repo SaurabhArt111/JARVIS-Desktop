@@ -214,7 +214,14 @@ def transcribe(pcm: bytes) -> str:
         return ""
     except sr.RequestError as e:
         Health.fail("stt", f"Speech service unreachable: {e}", "network")
-        raise ConnectionError("Speech recognition needs an internet connection right now.")
+        try:                                              # offline: the downloaded Whisper (if any) understands it instead
+            from Backend.voice import WhisperLocal
+            if WhisperLocal.ready():
+                _warn_once("g-off", "Google speech recognition unreachable - using the offline Whisper instead")
+                return WhisperLocal.transcribe(pcm, RATE)
+        except Exception as e2:
+            log.info("offline Whisper fallback failed: %s", e2)
+        raise ConnectionError("Speech recognition needs an internet connection right now (or switch on offline speech recognition on the Local AI page).")
 
 
 def is_echo(heard: str, spoken: str) -> bool:
@@ -263,6 +270,7 @@ class AudioHub:
         self._loud = 0
         self._barged = False
         self._quiet = False              # the current listening window is a follow-up: no "didn't catch that" when nothing is said
+        self.redact = False              # the next utterance is a PIN: never written to the log
 
     # ------------------------------------------------------------------ control
     def start(self):
@@ -517,7 +525,9 @@ class AudioHub:
         text = self._stt(seg["pcm"])
         if self.paused:
             return
-        log.info("heard (%s, %.1fs): %r", "command" if is_cmd else "wake", seg["dur"], text)
+        log.info("heard (%s, %.1fs): %r", "command" if is_cmd else "wake", seg["dur"], "(PIN)" if self.redact and is_cmd else text)
+        if is_cmd:
+            self.redact = False
         if seg.get("echo_of") and is_echo(text, seg["echo_of"]):
             log.info("barge-in capture was Jarvis' own voice - ignored")
             self._finish_cmd()

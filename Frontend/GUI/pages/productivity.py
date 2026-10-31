@@ -202,6 +202,10 @@ class EditDialog(QDialog):
                 e = QLineEdit(value or "")
                 if hint:
                     e.setPlaceholderText(hint)
+                if kind == "pin":                                   # digits only, never shown
+                    from PyQt5.QtGui import QRegExpValidator
+                    from PyQt5.QtCore import QRegExp
+                    e.setEchoMode(QLineEdit.Password); e.setMaxLength(8); e.setValidator(QRegExpValidator(QRegExp(r"\d{0,8}"), e))
             lay.addWidget(e); self.w[key] = e
         self.err = QLabel(""); self.err.setWordWrap(True); self.err.setStyleSheet(f"color:{theme.C['err']};"); self.err.hide(); lay.addWidget(self.err)
         row = QHBoxLayout(); row.addStretch(1)

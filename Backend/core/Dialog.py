@@ -32,6 +32,7 @@ class Pending:
     handler: Callable
     expires: float
     label: str = ""
+    secret: bool = False              # the answer is a PIN: never shown, logged or remembered
 
 
 class Dialog:
@@ -45,9 +46,14 @@ class Dialog:
         self.last_action = ""          # one plain sentence about the last thing Jarvis DID (fed to every AI)
 
     # ------------------------------------------------------------ follow-up questions
-    def ask(self, handler, label="", ttl=None):
+    def ask(self, handler, label="", ttl=None, secret=False):
         with self._lock:
-            self._pending = Pending(handler, time.time() + (ttl or self.TTL), label)
+            self._pending = Pending(handler, time.time() + (ttl or self.TTL), label, secret)
+
+    def waiting_secret(self) -> bool:
+        with self._lock:
+            p = self._pending
+            return bool(p and p.secret and p.expires > time.time())
 
     def clear(self):
         with self._lock:
@@ -68,7 +74,7 @@ class Dialog:
         t = (raw or "").strip(" .!?,").lower()
         if CANCEL.match(t):
             return Result("Okay, I've dropped that.", icon="x-circle", kind="chat")
-        if FRESH.match(t):
+        if FRESH.match(t) and not p.secret:
             return None
         return p.handler(raw, ctx)
 

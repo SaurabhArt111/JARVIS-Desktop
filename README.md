@@ -1,7 +1,40 @@
-# JARVIS / NULL - Voice & Text Desktop Assistant (v5)
+# JARVIS / NULL - Voice & Text Desktop Assistant (v5.1)
 
 Calm light/dark interface, a Siri-style **Dynamic Island**, voice + text control, multi-display window management,
 cloud **and local** AI with automatic fallback. Windows 10/11 is the primary target.
+
+## What's new in v5.1 (Windows-blocked engine, PIN-guarded radios, island modules, new sidebar)
+
+* **"Part of this app has been blocked … mtmd.dll".** That is Windows' *Smart App Control*: llama.cpp's authors don't sign their Windows
+  programs, and Smart App Control blocks unsigned files it doesn't know yet - with no per-program exception (open upstream issue). Jarvis now
+  recognises the block (Code Integrity exit codes + the Smart App Control state), stops retrying the same files, and:
+  1. looks through recent llama.cpp builds in the background for one whose files Windows accepts (it decides per file; in your case it allowed
+     llama-server.exe and refused mtmd.dll) and pins it;
+  2. meanwhile reads commands with **Ollama** if it is installed (its programs are signed) - "Use Ollama instead" on the Local AI page starts it
+     and fetches a 400 MB model; otherwise the cloud AI or the offline command parser takes over;
+  3. explains the choices on the Local AI page (try other builds / use Ollama / Smart App Control settings / try again). Offline Whisper is
+     covered the same way (speech falls back to Google).
+* **Greeting voice.** It is spoken at login too now (*Also when Jarvis starts with Windows*), after waiting a few seconds for the network so the
+  natural voice is used; the audio player can no longer be started twice at once (that race could leave it silent); the log says exactly why
+  when a greeting stays quiet (voice muted / setting off).
+* **Voice.** Speech output: phrase cache (greetings and confirmations play instantly, also offline), one retry for a dropped connection, the
+  player restarts by itself when the output device changes (headphones / Bluetooth). Speech input: when Google can't be reached, the offline
+  Whisper (if installed) understands the sentence instead of failing. Wake word: may come a few words in ("okay so Jarvis, open Chrome") or at the
+  end ("open Chrome, Jarvis"), and near-misses ("jervis", "jarvus") count; a mention ("tell me about Jarvis the movie") doesn't.
+* **Wi-Fi, Bluetooth, mobile hotspot, airplane mode** - by voice or text ("turn off wifi", "switch on bluetooth and the hotspot"), through
+  Windows' own radio APIs. Every switch asks for your **PIN** first (Settings > Safety & data > Security PIN; 4-8 digits; spoken digits work).
+  Wrong PIN = nothing switched; three wrong tries lock it for five minutes. Only a salted hash is stored, and the PIN never appears in the chat,
+  the log or Jarvis' memory. Airplane mode = every radio off (Windows has no public switch for it); turning it off brings back the radios
+  that were on.
+* **Dynamic Island modules** (hover the island, or right-click > Modules): Music, Today, Focus timer (Pomodoro 25/5/15), To-do (tick off / add),
+  File Shelf (drop files on the island, drag them out anywhere), Clipboard (last copies, memory only), Water (glasses against a goal), System.
+  Arrows, mouse wheel or dots move between them; header shows the date and time, a chat button and close. Pick and order them in Settings >
+  Island modules.
+* **Live activities**: charger connected / on battery / battery low, headphones or speakers connected, copied (text / link / image / files),
+  screenshot saved (click to open), focus session over. Each can be switched off.
+* **Interface.** A new sidebar: app header with live AI status, Ctrl+K search (pages and settings), grouped sections with coloured icon tiles,
+  talk button and version at the bottom; it becomes a slim icon rail in narrow windows. Settings sections use the same tiles. Light and dark
+  themes are kept (no forced black).
 
 ## What's new in v5 (a new brain, natural conversation, clean project layout)
 
@@ -35,18 +68,18 @@ cloud **and local** AI with automatic fallback. Windows 10/11 is the primary tar
 ```
 main.py
 Backend/
-  core/          Engine (the pipeline), Config, Safety, Health, Secrets, Startup, Eco, TempClean, ComSafe, Context, Dialog, Greeting, Result, Util
+  core/          Engine (the pipeline), Config, Safety, Pin (security PIN), Health, Secrets, Startup, Eco, TempClean, ComSafe, Context, Dialog, Greeting, Result, Util
   ai/            Brain, Interpreter, LLM (providers + auto switching), LocalLLM (own engine), Runner, Agent, Tools, Skills (offline parser),
                  Chatbot (memory + voice), RealtimeSearchEngine (web search)
   voice/         Audio (mic, barge-in), Wake, WhisperLocal, TextToSpeech, Ducking
-  system/        Apps, Automation, WindowControl, SystemControl, DeviceInfo, Organizer
+  system/        Apps, Automation, WindowControl, SystemControl, Radios (Wi-Fi / Bluetooth / hotspot / airplane), DeviceInfo, Organizer
   integrations/  Browsers, Media, NowPlaying, ImageGeneration, Messenger, WhatsApp / Telegram
-  productivity/  Scheduler (reminders, timers), Tasks, Notes, Agenda, TimeParse
+  productivity/  Scheduler (reminders, timers), Tasks, Notes, Agenda, Focus (focus timer, water, file shelf), TimeParse
   addons/        Components (downloads, updates, removal), Features (switch on -> auto-install)
 Frontend/GUI/
   main_window, theme, widgets, icons, dialogs, ...   shared building blocks
   pages/         home, chat, productivity, localai, settings, control, device, skills, customize, designer
-  island/        the Dynamic Island and its widgets
+  island/        the Dynamic Island, its widgets and modules (deck + live activities)
   visuals/       orbs, glass, cards, image viewer, virtual chat list
 tests/           300+ tests (fake web server, fake llama-server, offscreen Qt)
 ```

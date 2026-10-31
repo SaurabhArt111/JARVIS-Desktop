@@ -149,6 +149,7 @@ class Runtime(QObject):
         i.stopRequested.connect(e.stop_speaking)
         i.openChatRequested.connect(self.show_chat)
         i.openMainRequested.connect(self.show_main)
+        i.openPageRequested.connect(lambda k: (self.show_main(), self.win.go_page(k)))
         i.snoozeRequested.connect(self.snooze)
         e.hotkeyTriggered.connect(lambda: e.activate())
         e.stateChanged.connect(self._tray_state)
@@ -267,7 +268,10 @@ class Runtime(QObject):
         """Hello by the clock. Silent (but still shown) when Jarvis starts hidden in the tray, so it never talks at you at login."""
         if Config.flag("GreetOnStart", True):
             hidden = _start_hidden()
-            self.engine.greet(speak=Config.flag("SpeakGreeting", True) and not hidden)
+            speak = Config.flag("SpeakGreeting", True) and (not hidden or Config.flag("GreetAtLogin", True))
+            if not speak:
+                log.info("greeting shown silently (%s)", "Speak the greeting is off" if not Config.flag("SpeakGreeting", True) else "started hidden and 'at login' is off")
+            self.engine.greet(speak=speak, wait_for_network=STARTUP or hidden)
         started = []
         try:
             from Backend.addons import Features

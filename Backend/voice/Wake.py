@@ -6,7 +6,8 @@ import time
 from Backend.core import Config
 from Backend.core.Config import VOICE_DIR, log
 
-_PHONETIC = {"jarvis": ["jarvis", "jarvas", "jervis", "gervis", "jarvice", "jarvus"],
+_PHONETIC = {"jarvis": ["jarvis", "jarvas", "jervis", "gervis", "jarvice", "jarvus", "jarves", "jarviss", "jarwis", "javis", "jaavis", "charvis",
+                        "jarvis's", "jar vis", "jarbis", "jarviz"],
              "null": ["null", "nul", "nol", "knull", "noll"]}
 _DANGLING = {"the", "a", "an", "to", "my", "of", "for", "and", "in", "on", "at", "with", "what's", "whats", "is", "are", "from",
              "it", "this", "that", "me", "your", "his", "her", "their", "then", "or", "into", "set", "open", "close", "move",
@@ -21,14 +22,48 @@ def _variants():
     return sorted(set(out), key=len, reverse=True)
 
 
+def _near(word: str, target: str) -> bool:
+    """One letter off ('jarvus', 'jervis', 'jarviz') - only for longer names, so short words never match by accident."""
+    if len(target) < 5 or abs(len(word) - len(target)) > 1 or word[:1] not in (target[:1], "g" if target[:1] == "j" else target[:1]):
+        return False
+    a, b = word, target
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1] <= 1
+
+
 def extract_command(heard: str):
-    """If `heard` starts with a wake word -> (True, remainder)."""
+    """Did the user address Jarvis? -> (True, the command without the name), else (False, "").
+    The name may open the sentence ("Jarvis, open Chrome"), come a few words in ("okay so Jarvis open Chrome") or close it
+    ("open Chrome, Jarvis"); a near miss of a long wake word ("jarvus", "jervis") counts too."""
     h = (heard or "").lower().strip()
     alt = "|".join(re.escape(v) for v in _variants())
-    m = re.match(rf"^(?:hey|ok|okay|hi|hello|yo)?[\s,]*(?:{alt})\b[\s,.:!-]*(.*)$", h)
-    if not m:
+    m = re.match(rf"^(?:hey|ok|okay|hi|hello|yo)?[\s,]*(?:{alt})\b[\s,.:!?-]*(.*)$", h)
+    if m:
+        return True, m.group(1).strip()
+    words = re.findall(r"[\w']+|[^\w\s]", h)
+    tokens = [(i, w) for i, w in enumerate(words) if re.match(r"[\w']+$", w)]
+    names = set(_variants())
+    longest = [w for w in Config.wake_words() if len(w) >= 5]
+
+    def is_name(w):
+        w = w.rstrip("'s") if w.endswith("'s") else w
+        return w in names or any(_near(w, t) for t in longest)
+    if not tokens:
         return False, ""
-    return True, m.group(1).strip()
+    for k, (i, w) in enumerate(tokens[:4]):                    # a few words in: "okay so jarvis open chrome"
+        if is_name(w) and (k == 0 or all(t in ("hey", "ok", "okay", "hi", "hello", "yo", "so", "um", "uh", "well", "and", "please", "oh") for _, t in tokens[:k])):
+            rest = " ".join(words[i + 1:])
+            return True, re.sub(r"^[\s,.:!?-]+", "", re.sub(r"\s+([,.!?])", r"\1", rest)).strip()
+    i, w = tokens[-1]
+    if len(tokens) >= 2 and is_name(w):                       # at the end: "open chrome, jarvis"
+        rest = " ".join(words[:i])
+        return True, re.sub(r"[\s,.:!?-]+$", "", re.sub(r"\s+([,.!?])", r"\1", rest)).strip()
+    return False, ""
 
 
 def is_dangling(text: str) -> bool:

@@ -289,6 +289,23 @@ def auto_setup() -> list:
     return run_first_run()
 
 
+def use_ollama(progress=lambda pct, text: None) -> tuple:
+    """Make Ollama (whose programs are signed, so Smart App Control usually lets them run) Jarvis' local engine: start it and fetch the small
+    model that reads commands. Returns (ok, message). Blocking - call it from a worker thread."""
+    from Backend.ai import LLM
+    p = LLM.PROVIDERS["ollama"]
+    if not p.exe() and not p.running(True):
+        return False, "Ollama isn't installed. Get it from ollama.com/download (its installer is signed), then press this again."
+    if not p.start(15.0):
+        return False, "Ollama is installed but didn't start. Open it once from the Start menu, then press this again."
+    Config.save({"UseOllama": "On"})
+    want = Config.get("OllamaFastModel", "qwen2.5:0.5b")
+    if want in p.discover(True):
+        return True, "Ollama is ready - Jarvis uses it to understand your commands."
+    ok, msg = p.pull(want, progress)
+    return ok, ("Ollama is ready - Jarvis uses it to understand your commands." if ok else msg)
+
+
 def first_run_needed() -> bool:
     """True once: nothing local is installed and the user has not answered the offer yet."""
     if Config.get("LocalSetup", "") in ("done", "skipped"):

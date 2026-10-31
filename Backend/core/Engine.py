@@ -195,14 +195,22 @@ class Engine(QObject):
             log.exception("speaking an event failed")
 
     # ------------------------------------------------------------ greeting
-    def greet(self, speak: bool = True):
+    def greet(self, speak: bool = True, wait_for_network: bool = False):
         """Hello by the clock ('Good morning, sir.' / 'You're up late...'), plus what is coming up today. Offline, instant."""
         text = Greeting.startup_message(self.scheduler)
         Chatbot.remember("assistant", text)                        # so the chat log (and the AI) know what Jarvis just said
         self.assistantSaid.emit(Result(text, icon=Greeting.icon(), kind="chat", speak=False, extra={"greeting": True}))
         self.activity.emit(Greeting.icon(), text[:90], True)
+        if speak and self.muted:
+            log.info("greeting not spoken: Jarvis' voice is muted (title bar / tray)")
         if speak and not self.muted:
-            self._pool.submit(self._speak_event, text, "greeting", "replies")
+            def go():
+                if wait_for_network:                                # at login the network comes up a little after us: the natural voice needs it
+                    end = time.time() + 20
+                    while time.time() < end and not LLM.online(force=True):
+                        time.sleep(2)
+                self._speak_event(text, "greeting", "replies")
+            self._pool.submit(go)
 
     # ----------------------------------------------------------------- mic
     def _on_barge(self):
@@ -253,13 +261,14 @@ class Engine(QObject):
             log.info("ignored a duplicate submit: %r", text)       # a double click / key repeat / wake + text must not run a command twice
             return
         self._last_submit = (text.lower(), now)
-        hit, rest = extract_command(text)
+        secret = self.dialog.waiting_secret()
+        hit, rest = (False, "") if secret else extract_command(text)
         if hit and not rest:                       # the user only said/typed the name: start listening
             self._wake_ack(text, source)
             self.activate()
             return
         if echo:
-            self.userSaid.emit(text, source)
+            self.userSaid.emit("•" * 6 + "  (PIN)" if secret else text, source)        # a PIN is never shown
         self._pool.submit(self._safe_handle, text, source)
 
     def _wake_ack(self, text, source):
@@ -294,7 +303,7 @@ class Engine(QObject):
         try:
             self._handle(text, source)
         except Exception:
-            log.exception("worker crashed on %r", text)
+            log.exception("worker crashed on %r", "(PIN)" if self.dialog.waiting_secret() else text)
             self._set(IDLE)
             self.assistantSaid.emit(Result.error("Something went wrong. The details are in the log: Data\\Logs\\jarvis.log inside the Jarvis data folder (%LOCALAPPDATA%\\Jarvis)."))
 
@@ -302,9 +311,11 @@ class Engine(QObject):
         with self._active_lock:
             self._active += 1
         self.hub.pause(True)
+        secret = self.dialog.waiting_secret()
+        shown = "(PIN)" if secret else text
         try:
             self._set(THINKING)
-            self.thinkingText.emit(text)
+            self.thinkingText.emit("Checking your PIN…" if secret else text)
             LLM._tls.meta = {}
             t0 = time.time()
             try:
@@ -315,18 +326,18 @@ class Engine(QObject):
                 result.extra["ai_error"] = e.kind
                 self._note("ai-err", "warn" if e.kind in ("rate", "network") else "error", "AI unavailable", e.user_message, 30)
             except Exception as e:
-                log.exception("command failed: %s", text)
+                log.exception("command failed: %s", shown)
                 result = Result.error("Something went wrong while doing that. The details are in the log file.")
                 self._note("cmd", "error", "Command failed", str(e)[:140], 10)
             meta = LLM.last()
             if meta.get("provider"):
                 result.extra["provider"], result.extra["fallback"] = meta["provider"], meta.get("fallback", False)
-            log.info("handled %r in %.2fs -> %s", text, time.time() - t0, result.text[:80])
+            log.info("handled %r in %.2fs -> %s", shown, time.time() - t0, result.text[:80])
             self.activity.emit(result.icon, result.text[:90], result.ok)
             if result.extra.get("goto"):
                 self.gotoPage.emit(result.extra["goto"])
             if result.kind != "error" and not result.extra.get("ai_error"):
-                Chatbot.remember_turn(text, result.text)           # one shared memory for the router AND the chat AI
+                Chatbot.remember_turn(shown, result.text)          # one shared memory for the router AND the chat AI (never a PIN)
                 if result.kind == "action" and result.ok:
                     self.dialog.note_action(result.text[:140].rstrip("."))
             self._deliver(result, source)
@@ -404,6 +415,7 @@ class Engine(QObject):
 
     # ------------------------------------------------------------ delivery
     def _deliver(self, result: Result, source: str):
+        self.hub.redact = self.dialog.waiting_secret()           # the next thing heard is a PIN: keep it out of the log
         self.assistantSaid.emit(result)
         want = result.speak and not self.muted and (source in ("voice", "wake") or self.speak_replies or (source == "island" and Config.flag("IslandSpeak", False)))
         if want and result.kind != "info":

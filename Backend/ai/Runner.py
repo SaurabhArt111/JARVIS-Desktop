@@ -27,6 +27,47 @@ class ServerError(Exception):
     pass
 
 
+class BlockedError(ServerError):
+    """Windows refused to run the program or one of its DLLs (Smart App Control / App Control for Business): it is not signed and Windows
+    does not know it yet. Retrying the same files cannot help."""
+    def __init__(self, message, file=""):
+        super().__init__(message)
+        self.file = file
+
+
+# exit codes / Windows errors that mean "Code Integrity blocked a file"
+_BLOCK_CODES = {0xC0000428,          # STATUS_INVALID_IMAGE_HASH - a DLL's signature / reputation was rejected
+                0xC0000361, 0xC0000362, 0xC0000364,          # STATUS_ACCESS_DISABLED_BY_POLICY_*
+                0xC0000190}          # STATUS_TRUST_FAILURE
+_BLOCK_WINERR = {4551, 4556, 1260, 225}   # "An Application Control policy has blocked this file", "...by group policy", "virus / unwanted"
+
+
+def app_control_state() -> str:
+    """Smart App Control on this PC: "on" (enforcing), "evaluation", "off" or "" (not Windows / unknown)."""
+    if not IS_WIN:
+        return ""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\CI\Policy") as k:
+            v, _ = winreg.QueryValueEx(k, "VerifiedAndReputablePolicyState")
+        return {0: "off", 1: "on", 2: "evaluation"}.get(int(v), "")
+    except OSError:
+        return ""
+
+
+def blocked_file(text: str) -> str:
+    """The DLL / program named in a block message or log, if any."""
+    import re
+    m = re.search(r"([\w.\-]+\.(?:dll|exe))", text or "", re.I)
+    return m.group(1) if m else ""
+
+
+def is_block_exit(code) -> bool:
+    if code is None:
+        return False
+    return (int(code) & 0xFFFFFFFF) in _BLOCK_CODES
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -144,6 +185,8 @@ class ManagedServer:
                                              preexec_fn=None if IS_WIN else _linux_preexec)
             except OSError as e:
                 logf.close()
+                if getattr(e, "winerror", None) in _BLOCK_WINERR:
+                    raise BlockedError(f"Windows blocked {self.exe.name} ({e}).", self.exe.name)
                 raise ServerError(f"{self.name} could not be started ({e}).")
             finally:
                 try:
@@ -155,8 +198,11 @@ class ManagedServer:
             deadline = time.time() + self.ready_timeout
             while time.time() < deadline:
                 if self.proc.poll() is not None:
+                    code = self.proc.returncode
                     tail = self.log_tail()
                     self.proc = None
+                    if is_block_exit(code) or (IS_WIN and not tail and app_control_state() in ("on", "evaluation") and time.time() - self.started < 5):
+                        raise BlockedError(f"Windows blocked {self.name} (code {int(code) & 0xFFFFFFFF:#x}).", blocked_file(tail))
                     raise ServerError(f"{self.name} stopped while starting: {tail.splitlines()[-1][:160] if tail else 'no message'}")
                 try:
                     r = requests.get(self.base + self.ready_path, timeout=1.5)

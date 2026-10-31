@@ -24,6 +24,8 @@ FAKE_SERVER = textwrap.dedent('''\
     a = sys.argv[1:]
     def opt(n, d=None):
         return a[a.index(n) + 1] if n in a else d
+    if "--version" in a:
+        print("version: 9000"); sys.exit(0)
     if os.environ.get("FAKE_REJECT_JINJA") and "--jinja" in a:
         sys.stderr.write("error: invalid argument: --jinja\\n"); sys.exit(2)
     if os.environ.get("FAKE_CRASH"):
@@ -447,3 +449,72 @@ def test_the_command_reader_runs_on_the_quick_model_with_a_forced_json_shape(rea
     assert Interpreter.read("how are you").kind == "chat"
     Interpreter.prime(wait=True)                                                    # pre-reading the instructions works and is remembered
     assert Interpreter._primed
+
+
+# ------------------------------------------------------------------------------------------------ Windows blocking the engine
+BLOCKED_SCRIPT = "#!{py}\nimport sys\nsys.stderr.write('')\nsys.exit(40)\n"
+
+
+def _publish_build(site, tag, script):
+    name = f"llama-{tag}-bin-ubuntu-x64.zip"
+    site.add("/dl/" + name, _zip({"build/bin/llama-server": script.format(py=sys.executable).encode()}))
+    return {"tag_name": tag, "prerelease": True, "assets": [{"name": name, "browser_download_url": site.base + "/dl/" + name}]}
+
+
+@pytest.fixture()
+def blocking(web, monkeypatch):
+    """Exit code 40 plays the part of STATUS_INVALID_IMAGE_HASH (Linux exit codes are one byte)."""
+    monkeypatch.setattr(L, "IS_WIN", False)
+    monkeypatch.setattr(Runner, "_BLOCK_CODES", Runner._BLOCK_CODES | {40})
+    Config.save({"LocalTryOtherBuilds": "Off", "LocalEngineBlocked": "", "LocalBlockedBuilds": "", "LocalEnginePin_cpu": "", "LocalGPU": "cpu"})
+    bad = _publish_build(web, "b200", BLOCKED_SCRIPT)
+    web.json["/repos/ggml-org/llama.cpp/releases/latest"] = bad
+    _publish_model(web)
+    _install("engine:llama:cpu", "model:qwen2.5-0.5b")
+    yield web
+    Config.save({"LocalTryOtherBuilds": "On", "LocalEngineBlocked": "", "LocalBlockedBuilds": "", "LocalEnginePin_cpu": ""})
+
+
+def test_a_windows_block_is_recognised_and_stops_retrying(blocking):
+    events = []
+    L.listeners.append(lambda ev, text: events.append(ev))
+    try:
+        with pytest.raises(L.LocalError) as e:
+            L.engine.complete("chat", [{"role": "user", "content": "hi"}])
+        assert e.value.kind == "blocked" and "Windows blocked" in e.value.user_message
+        info = L.engine.blocked()
+        assert info["build"] == "b200" and not L.engine.configured()                  # no more attempts with the same files
+        assert events == ["blocked"]
+        assert not LLM.PROVIDERS["builtin"].configured()                                # the brain moves on to the cloud / Ollama / offline parser
+        L.engine.clear_block()
+        assert L.engine.configured()
+    finally:
+        L.listeners.clear()
+
+
+def test_a_build_windows_accepts_is_found_and_pinned(blocking):
+    good = _publish_build(blocking, "b199", FAKE_SERVER)
+    blocking.json["/repos/ggml-org/llama.cpp/releases/tags/b199"] = good
+    blocking.json["/repos/ggml-org/llama.cpp/releases?per_page=20"] = [blocking.json["/repos/ggml-org/llama.cpp/releases/latest"], good]
+    with pytest.raises(L.LocalError):
+        L.engine.complete("chat", [{"role": "user", "content": "hi"}])
+    assert L.engine_runs(C.manager.get("engine:llama:cpu")) == (False, "a DLL")
+    L.engine.find_trusted_build("cpu", wait=True)
+    assert C.manager.get("engine:llama:cpu").version() == "b199" and Config.get("LocalEnginePin_cpu") == "b199"
+    assert not L.engine.blocked() and L.engine.configured()
+    assert L.engine.complete("chat", [{"role": "user", "content": "hi"}])[1]["choices"][0]["message"]["content"] == "echo: hi"
+
+
+def test_command_reader_uses_ollama_when_the_engine_is_blocked(blocking, monkeypatch):
+    from Backend.ai import Interpreter
+    with pytest.raises(L.LocalError):
+        L.engine.complete("chat", [{"role": "user", "content": "hi"}])
+    p = LLM.PROVIDERS["ollama"]
+    monkeypatch.setattr(type(p), "running", lambda self, force=False: True)
+    monkeypatch.setattr(type(p), "small_model", lambda self: "qwen2.5:0.5b")
+    sent = {}
+    monkeypatch.setattr(type(p), "chat_json", lambda self, msgs, schema, timeout=30, model="": sent.update(schema=schema) or
+                        '{"kind":"command","calls":[{"tool":"open","args":{"target":"chrome"}}]}')
+    assert Interpreter.available()
+    assert Interpreter.read("open crome").calls == [("open", {"target": "chrome"})]
+    assert sent["schema"]["properties"]["kind"]["enum"] == list(Interpreter.KINDS)

@@ -33,6 +33,48 @@ def discard(w):
         pass
 
 
+def tile_pixmap(name, color, size=24):
+    """An icon tile (coloured rounded square, white icon) as a transparent pixmap - for QIcon / buttons."""
+    from PyQt5.QtGui import QPixmap
+    from PyQt5.QtWidgets import QApplication
+    dpr = QApplication.instance().devicePixelRatio() if QApplication.instance() else 1.0
+    pm = QPixmap(int(size * dpr), int(size * dpr)); pm.setDevicePixelRatio(dpr); pm.fill(Qt.transparent)
+    p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
+    c = QColor(color)
+    g = QLinearGradient(0, 0, 0, size); g.setColorAt(0, c.lighter(112)); g.setColorAt(1, c.darker(108))
+    p.setPen(Qt.NoPen); p.setBrush(g); p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.28, size * 0.28)
+    ic = int(size * 0.6)
+    p.drawPixmap(int((size - ic) / 2), int((size - ic) / 2), icons.pixmap(name, "#FFFFFF", ic, 2.1))
+    p.end()
+    return pm
+
+
+class IconTile(QWidget):
+    """A small rounded square in a colour with a white icon - the coloured app-style tiles of the sidebar and settings lists."""
+
+    def __init__(self, name, color, size=28, icon_size=None, parent=None):
+        super().__init__(parent)
+        self.name, self.color = name, QColor(color)
+        self.setFixedSize(size, size)
+        self._px = icons.pixmap(name, "#FFFFFF", icon_size or int(size * 0.58), 2.0)
+
+    def set(self, name=None, color=None):
+        if name:
+            self.name = name
+            self._px = icons.pixmap(name, "#FFFFFF", int(self.width() * 0.58), 2.0)
+        if color:
+            self.color = QColor(color)
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect())
+        g = QLinearGradient(0, 0, 0, r.height())
+        g.setColorAt(0, self.color.lighter(112)); g.setColorAt(1, self.color.darker(108))
+        p.setPen(Qt.NoPen); p.setBrush(g); p.drawRoundedRect(r, r.width() * 0.28, r.width() * 0.28)
+        p.drawPixmap(int((r.width() - self._px.width() / self._px.devicePixelRatio()) / 2), int((r.height() - self._px.height() / self._px.devicePixelRatio()) / 2), self._px)
+
+
 def clear_layout(lay):
     """Empty a layout (nested layouts too) with discard()."""
     while lay.count():
@@ -174,6 +216,55 @@ class NavButton(QAbstractButton):
         p.drawPixmap((self.width() - 22) // 2, 8, icons.pixmap(self._name, c, 22, 2.0 if not on else 2.2))
         p.setPen(QColor(c)); p.setFont(theme.font(8.5, on))
         p.drawText(QRectF(0, 32, self.width(), 18), Qt.AlignCenter, self._label)
+
+
+class SideNavButton(QAbstractButton):
+    """Sidebar item in the settings-app style: a coloured icon tile and the page name; a soft highlight when active.
+    compact=True draws the tile alone (narrow windows)."""
+
+    def __init__(self, name, label, tip, color, parent=None):
+        super().__init__(parent)
+        self._name, self._label, self._color = name, label, QColor(color)
+        self.setCheckable(True)
+        self.setToolTip(tip)
+        self.setCursor(Qt.PointingHandCursor)
+        self._hover = False
+        self.compact = False
+        self.setFixedHeight(40)
+        self.badge = ""
+
+    def set_compact(self, on):
+        self.compact = on
+        self.setFixedWidth(56 if on else 204)
+        self.update()
+
+    def enterEvent(self, e):
+        self._hover = True; self.update()
+
+    def leaveEvent(self, e):
+        self._hover = False; self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        on = self.isChecked()
+        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        if on:
+            p.setBrush(col("accent", 34)); p.setPen(Qt.NoPen); p.drawRoundedRect(r, 11, 11)
+        elif self._hover:
+            p.setBrush(col("hover")); p.setPen(Qt.NoPen); p.drawRoundedRect(r, 11, 11)
+        t = 26
+        x = (self.width() - t) / 2 if self.compact else 10
+        tile = QRectF(x, (self.height() - t) / 2, t, t)
+        g = QLinearGradient(0, tile.top(), 0, tile.bottom())
+        g.setColorAt(0, self._color.lighter(112)); g.setColorAt(1, self._color.darker(108))
+        p.setPen(Qt.NoPen); p.setBrush(g); p.drawRoundedRect(tile, 7.5, 7.5)
+        p.drawPixmap(int(tile.x() + 5), int(tile.y() + 5), icons.pixmap(self._name, "#FFFFFF", 16, 2.1))
+        if not self.compact:
+            p.setPen(QColor(theme.C["text"])); p.setFont(theme.font(10.5, on))
+            p.drawText(QRectF(x + t + 12, 0, self.width() - x - t - 20, self.height()), Qt.AlignVCenter | Qt.AlignLeft, self._label)
+            if self.badge:
+                p.setPen(QColor(theme.C["muted"])); p.setFont(theme.font(8.5, True))
+                p.drawText(QRectF(0, 0, self.width() - 12, self.height()), Qt.AlignVCenter | Qt.AlignRight, self.badge)
 
 
 class Switch(QAbstractButton):

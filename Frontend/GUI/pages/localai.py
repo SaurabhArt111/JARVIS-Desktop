@@ -191,8 +191,12 @@ class LocalAIPage(QWidget):
         hw = L._hw
         ready = L.engine.configured()
         v, comp = L.installed_engine()
-        self.state_pill.set("Ready · offline" if ready else "Not set up" if not comp else "Engine installed · no model", "ok" if ready else "warn")
-        if not ready and L.engine_setup_needed():
+        blocked = L.engine.blocked()
+        self.state_pill.set("Blocked by Windows" if blocked else "Ready · offline" if ready else "Not set up" if not comp else "Engine installed · no model",
+                            "err" if blocked else "ok" if ready else "warn")
+        if L.engine.blocked():
+            self.body.addWidget(self._blocked_card(L.engine.blocked()))
+        elif not ready and L.engine_setup_needed():
             self.body.addWidget(self._first_run())
         self.body.addWidget(self._status_card(hw, comp, v))
         self.body.addWidget(self._features_card())
@@ -224,6 +228,51 @@ class LocalAIPage(QWidget):
         row.addWidget(go); row.addStretch(1)
         card.body.addLayout(row)
         return card
+
+    # ---- Windows blocked the engine
+    def _blocked_card(self, info):
+        card = Card("Windows blocked the offline AI engine", "shield", radius=20)
+        sac = {"on": "Smart App Control is on", "evaluation": "Smart App Control is in evaluation mode"}.get(info.get("app_control"), "Windows' app control")
+        f = info.get("file") or "one of its files"
+        card.body.addWidget(_muted(f"{sac} and doesn't trust {f} from llama.cpp build {info.get('build') or '?'} - its authors don't sign their programs, "
+                                   "and Windows allows no exception for a single program. Nothing is wrong with your PC. Until this is solved Jarvis uses "
+                                   "the cloud (if you added a key) or Ollama, and simple commands still work offline.", 10))
+        if info.get("searching"):
+            card.body.addWidget(_muted("Looking for a recent build Windows accepts…", 10))
+        row = QHBoxLayout(); row.setSpacing(8)
+
+        def btn(text, fn, kind="ghost", tip=""):
+            b = QPushButton(text); b.setProperty("kind", kind); b.setCursor(Qt.PointingHandCursor); b.clicked.connect(fn)
+            if tip:
+                b.setToolTip(tip)
+            row.addWidget(b)
+            return b
+        t = btn("Try other builds", lambda: (L.engine.find_trusted_build(info.get("variant") or "cpu"), self._say("info", "Local AI", "Trying other engine builds…"), self._later()),
+                "primary", "Windows trusts some builds and not others. Jarvis downloads a few recent ones (30 MB each) and keeps the first that runs.")
+        t.setEnabled(not info.get("searching"))
+        btn("Use Ollama instead", self._use_ollama, tip="Ollama's programs are signed by their maker, so Windows usually lets them run. "
+                                                         "Jarvis starts it and fetches a small model (about 400 MB).")
+        btn("Smart App Control settings", lambda: self._open_uri("windowsdefender://appbrowser"),
+            tip="Windows Security > App & browser control. Turning Smart App Control off lets the engine run (it lowers that protection).")
+        btn("Try again", lambda: (L.engine.clear_block(), self._later()), tip="After changing Windows settings: forget the block and try the engine again.")
+        row.addStretch(1)
+        card.body.addLayout(row)
+        return card
+
+    def _open_uri(self, uri):
+        try:
+            os.startfile(uri)                                                 # noqa: S606 (Windows only)
+        except Exception:
+            self._say("info", "Smart App Control", "Open Windows Security > App & browser control > Smart App Control settings.")
+
+    def _use_ollama(self):
+        self._say("info", "Ollama", "Setting up Ollama…")
+
+        def work():
+            ok, msg = Features.use_ollama(lambda pct, text: None)
+            self.toast.emit("success" if ok else "warn", "Ollama", msg)
+            self.hwReady.emit()                                               # (re-uses the queued rebuild signal)
+        threading.Thread(target=work, daemon=True, name="use-ollama").start()
 
     # ---- status + settings
     def _status_card(self, hw, comp, variant):

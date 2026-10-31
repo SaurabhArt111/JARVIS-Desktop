@@ -2,8 +2,8 @@
 """Main window: soft colour-wash backdrop, floating sidebar, title bar with ONE consistent microphone switch,
 live AI status, pages, banner and toasts."""
 from PyQt5.QtCore import QPoint, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradient
-from PyQt5.QtWidgets import (QAbstractButton, QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QSizeGrip,
+from PyQt5.QtGui import QColor, QKeySequence, QLinearGradient, QPainter, QPen, QRadialGradient
+from PyQt5.QtWidgets import (QAbstractButton, QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton, QShortcut, QSizeGrip,
                              QStackedWidget, QVBoxLayout, QWidget)
 
 from Backend.core import Config, Health
@@ -20,7 +20,7 @@ from Frontend.GUI.pages.localai import LocalAIPage
 from Frontend.GUI.pages.productivity import ProductivityPage
 from Frontend.GUI.pages.settings import SettingsPage
 from Frontend.GUI.pages.skills import SkillsPage
-from Frontend.GUI.widgets import IconButton, NavButton, Pill
+from Frontend.GUI.widgets import IconButton, IconTile, NavButton, Pill, SideNavButton
 from Frontend.GUI.idle import gate
 
 PAGES = [("home", "Home", "home", "Home\nYour dashboard: system status, quick actions and activity."),
@@ -34,6 +34,10 @@ PAGES = [("home", "Home", "home", "Home\nYour dashboard: system status, quick ac
          ("settings", "Settings", "settings", "Settings\nAI, voice, microphone, island, browser and theme.")]
 
 KEYS = [p[0] for p in PAGES]
+GROUPS = [("Assistant", ["home", "chat", "productivity"]), ("Your PC", ["control", "device", "skills"]), ("AI", ["localai"]), ("Personalise", ["customize", "settings"])]
+TILE = {"home": "#0A84FF", "chat": "#30D158", "productivity": "#FF9F0A", "localai": "#BF5AF2", "control": "#64D2FF", "device": "#8E8E93", "skills": "#5E5CE6",
+        "customize": "#FF375F", "settings": "#8E8E93"}
+VERSION = "5.1"
 SETTINGS_I = KEYS.index("settings")
 
 
@@ -157,6 +161,7 @@ class MainWindow(QMainWindow):
     islandToggled = pyqtSignal(bool)
     iconChanged = pyqtSignal()              # the app icon changed (main.py updates the taskbar and tray)
     featureEvent = pyqtSignal(str, str, str)   # a feature finished downloading / failed (from a worker thread -> toast)
+    localEvent = pyqtSignal(str, str)          # the local AI engine was blocked by Windows / a trusted build was found
 
     def __init__(self, engine):
         super().__init__()
@@ -167,16 +172,44 @@ class MainWindow(QMainWindow):
         central = Backdrop(); self.setCentralWidget(central)
         outer = QVBoxLayout(central); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
         self.title = TitleBar(self); outer.addWidget(self.title)
-        body = QHBoxLayout(); body.setContentsMargins(14, 0, 0, 14); body.setSpacing(0); outer.addLayout(body, 1)
+        body = QHBoxLayout(); body.setContentsMargins(14, 0, 0, 14); body.setSpacing(10); outer.addLayout(body, 1)
 
-        self.rail = Rail(); self.rail.setFixedWidth(84)
-        rl = QVBoxLayout(self.rail); rl.setContentsMargins(8, 14, 8, 14); rl.setSpacing(4)
-        self.nav = []
-        for i, (key, label, ic, tip) in enumerate(PAGES):
-            b = NavButton(ic, label, tip); b.clicked.connect(lambda _=False, k=i: self.go(k)); rl.addWidget(b, 0, Qt.AlignHCenter); self.nav.append(b)
+        self.rail = Rail(); self.rail.setFixedWidth(228)
+        rl = QVBoxLayout(self.rail); rl.setContentsMargins(12, 14, 12, 12); rl.setSpacing(2)
+        # app header: badge, name, live AI status
+        head = QHBoxLayout(); head.setSpacing(10); head.setContentsMargins(4, 0, 0, 6)
+        self.app_tile = IconTile("zap", theme.C["accent"], 34)
+        head.addWidget(self.app_tile)
+        hc = QVBoxLayout(); hc.setSpacing(0)
+        self.app_name = QLabel(Config.assistant_name() or "Jarvis"); self.app_name.setFont(theme.font(12, True))
+        self.app_sub = QLabel("Starting…"); self.app_sub.setProperty("role", "muted"); self.app_sub.setFont(theme.font(8.5))
+        hc.addWidget(self.app_name); hc.addWidget(self.app_sub); head.addLayout(hc, 1)
+        self.rail_head = QWidget(); self.rail_head.setLayout(head); rl.addWidget(self.rail_head)
+        # search (Ctrl+K): pages and settings
+        self.search = QLineEdit(); self.search.setPlaceholderText("Search            Ctrl K"); self.search.setClearButtonEnabled(True)
+        self.search.setToolTip("Search\nType a page or a setting (microphone, PIN, theme ...) and press Enter.")
+        self.search.returnPressed.connect(self._search)
+        rl.addWidget(self.search); rl.addSpacing(6)
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: (self.search.setFocus(), self.search.selectAll()))
+        self.nav = [None] * len(PAGES)
+        self.group_labels = []
+        for gname, keys in GROUPS:
+            gl = QLabel(gname.upper()); gl.setFont(theme.font(8, True)); gl.setProperty("role", "section"); gl.setContentsMargins(10, 8, 0, 2)
+            rl.addWidget(gl); self.group_labels.append(gl)
+            for key in keys:
+                i = KEYS.index(key)
+                _, label, ic, tip = PAGES[i]
+                b = SideNavButton(ic, label, tip, TILE[key]); b.set_compact(False)
+                b.clicked.connect(lambda _=False, k=i: self.go(k)); rl.addWidget(b, 0, Qt.AlignHCenter); self.nav[i] = b
         rl.addStretch(1)
+        foot = QHBoxLayout(); foot.setSpacing(10); foot.setContentsMargins(0, 0, 0, 0)
         self.talk = TalkButton(); self.talk.clicked.connect(self.micRequested.emit)
-        rl.addWidget(self.talk, 0, Qt.AlignHCenter)
+        foot.addWidget(self.talk)
+        self.foot_txt = QLabel(f"Talk to {Config.assistant_name() or 'Jarvis'}\nCtrl+Alt+J  ·  v{VERSION}"); self.foot_txt.setProperty("role", "muted")
+        self.foot_txt.setFont(theme.font(8.5))
+        foot.addWidget(self.foot_txt, 1)
+        self.rail_foot = QWidget(); self.rail_foot.setLayout(foot); rl.addWidget(self.rail_foot)
+        self._compact = None
         body.addWidget(self.rail)
 
         col = QVBoxLayout(); col.setContentsMargins(0, 0, 0, 0); col.setSpacing(0); body.addLayout(col, 1)
@@ -201,6 +234,9 @@ class MainWindow(QMainWindow):
         self.settings.goLocalAI.connect(lambda: self.go(KEYS.index("localai")))
         self.featureEvent.connect(self._feature_event)
         Features.listeners.append(lambda fid, ev, text: self.featureEvent.emit(fid, ev, text))
+        from Backend.ai import LocalLLM as _L
+        self.localEvent.connect(self._local_event)
+        _L.listeners.append(lambda ev, text: self.localEvent.emit(ev, text))
         self.settings.goCustomize.connect(lambda: self.go(KEYS.index("customize")))
         self.settings.toast.connect(self.toasts.show_toast)
 
@@ -263,6 +299,15 @@ class MainWindow(QMainWindow):
         self.chat.on_mic(self.engine.hub.state)
         self.stack.setCurrentIndex(cur)
 
+    def _local_event(self, event, text):
+        level = {"blocked": "warn", "still_blocked": "warn", "unblocked": "success"}.get(event)
+        if level:
+            self.toasts.show_toast(level, "Offline AI", text)
+        try:
+            self.localai._later()
+        except Exception:
+            pass
+
     def _feature_event(self, fid, event, text):
         f = Features.get(fid)
         title = f.title if f else "Download"
@@ -278,6 +323,10 @@ class MainWindow(QMainWindow):
         self.title.refresh()
         self.iconChanged.emit()
 
+    def go_page(self, key):
+        if key in KEYS:
+            self.go(KEYS.index(key))
+
     def go(self, i):
         self.stack.setCurrentIndex(i)
         for k, b in enumerate(self.nav):
@@ -287,7 +336,32 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, e):
         self.grip.move(self.width() - 18, self.height() - 18)
+        self._fit_rail()
         super().resizeEvent(e)
+
+    def _fit_rail(self):
+        """Wide window: the full sidebar. Narrow window: a slim rail of icon tiles."""
+        compact = self.width() < 1060
+        if compact == self._compact:
+            return
+        self._compact = compact
+        self.rail.setFixedWidth(84 if compact else 228)
+        for b in self.nav:
+            b.set_compact(compact)
+        for w in [self.search, self.foot_txt, self.app_sub, self.app_name] + self.group_labels:
+            w.setVisible(not compact)
+
+    def _search(self):
+        """Enter in the sidebar search: a page whose name matches, else Settings with the words searched."""
+        q = self.search.text().strip().lower()
+        if not q:
+            return
+        for i, (key, label, _ic, tip) in enumerate(PAGES):
+            if q in label.lower() or q == key or q in tip.split("\n")[0].lower():
+                self.go(i); self.search.clear(); return
+        self.go(SETTINGS_I)
+        self.settings.search.setText(self.search.text().strip())
+        self.search.clear()
 
     # ---------------------------------------------------------- status
     def refresh_status(self):
@@ -306,6 +380,15 @@ class MainWindow(QMainWindow):
             self.title.ai.set("AI problem", "err")
             bad = names[0]; tip = f"{LLM.NAMES[bad]}: {snap.get(bad, {}).get('last_error', 'not responding')[:120]}\nClick to fix."
         self.title.ai.setToolTip(tip)
+        try:
+            from Backend.ai import LocalLLM as _L
+            blocked = _L.engine.blocked()
+            self.app_sub.setText("Offline AI blocked by Windows" if blocked else f"Setting up AI · {setup}" if setup else
+                                 ("AI ready · " + LLM.NAMES[working[0]].split(" (")[0]) if working else "AI needs attention" if names else "AI not set up")
+            self.nav[KEYS.index("localai")].badge = "!" if blocked else ""
+            self.nav[KEYS.index("localai")].update()
+        except Exception:
+            pass
         self.banner.setVisible(not names)
         if not names:
             c = theme.C["warn"]

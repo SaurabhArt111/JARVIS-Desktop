@@ -10,7 +10,7 @@ import webbrowser
 import psutil
 from PyQt5.QtCore import QPropertyAnimation, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPen
-from PyQt5.QtWidgets import (QAbstractButton, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
+from PyQt5.QtWidgets import (QAbstractButton, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
                              QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from Backend.voice import Audio, TextToSpeech
@@ -94,10 +94,14 @@ class Swatches(QWidget):
 
 
 class Row(QWidget):
-    def __init__(self, title, desc, control, key=""):
+    def __init__(self, title, desc, control, key="", tile=None):
         super().__init__()
         self.search = f"{title} {desc} {key}".lower()
         lay = QHBoxLayout(self); lay.setContentsMargins(0, 10, 0, 10); lay.setSpacing(24)
+        if tile:
+            from Frontend.GUI.widgets import IconTile
+            lay.setSpacing(14)
+            lay.addWidget(IconTile(tile[0], tile[1], 30), 0, Qt.AlignVCenter)
         col = QVBoxLayout(); col.setSpacing(2)
         t = QLabel(title); t.setFont(theme.font(10.5, True))
         col.addWidget(t)
@@ -245,7 +249,8 @@ class SettingsPage(QWidget):
         self._add(c, self._switch("EcoMode", "Save power and RAM", "While no Jarvis window is open and nothing is happening, Jarvis runs on the efficient cores and gives unused memory back to Windows. It is at full speed the moment you talk or open a window.", True))
         self._add(c, self._switch("StartMinimized", "Start in the tray", "Launch quietly without opening this window.", False))
         self._add(c, self._switch("GreetOnStart", "Greet me when Jarvis starts", "A hello that matches the time of day - “Good morning, sir”, or “You're up late” after midnight - plus a note of today's reminders.", True))
-        self._add(c, self._switch("SpeakGreeting", "Speak the greeting", "Say the greeting out loud. (It stays silent when Jarvis starts in the tray.)", True))
+        self._add(c, self._switch("SpeakGreeting", "Speak the greeting", "Say the greeting out loud.", True))
+        self._add(c, self._switch("GreetAtLogin", "Also when Jarvis starts with Windows", "Greet out loud at login too (it waits a few seconds for the network so the natural voice is used).", True))
 
         # ---------------- AI
         c = self._card("ai", "AI brain", "cpu")
@@ -333,7 +338,7 @@ class SettingsPage(QWidget):
         self._add(c, self._seg("WakeSensitivity", "Wake word sensitivity", "High wakes more easily (and sometimes by mistake); low needs a clearer “Hey Jarvis”.", ["low", "medium", "high"]))
         self._add(c, self._text("PORCUPINE_ACCESS_KEY", "Porcupine access key", "Optional, from console.picovoice.ai. Enables the offline wake word.", True))
         self._add(c, self._text("InputLanguage", "Speech language", "en, hi, gu …  English is recommended for commands.", width=120))
-        self._add(c, self._seg("STTEngine", "Speech recognition", "Google needs internet. Whisper runs offline - Jarvis downloads what it needs when you switch to it.", ["google", "whisper"]))
+        self._add(c, self._seg("STTEngine", "Speech recognition", "Google needs internet - when it can't be reached, Jarvis uses the offline Whisper if it is installed. Whisper runs offline; Jarvis downloads what it needs when you switch to it.", ["google", "whisper"]))
         vc = QWidget(); vl = QHBoxLayout(vc); vl.setContentsMargins(0, 0, 0, 0)
         vcombo = QComboBox(); vcombo.setEditable(True); vcombo.addItems(VOICES); vcombo.setFixedWidth(210)
         cur = Config.get("AssistantVoice"); (vcombo.findText(cur) < 0 and cur) and vcombo.addItem(cur); vcombo.setCurrentText(cur or VOICES[0])
@@ -405,6 +410,32 @@ class SettingsPage(QWidget):
         pl.addWidget(self.browser_combo); pl.addWidget(ab)
         self._add(bc, Row("Preferred browser", "Used for links. “System default” follows Windows.", pb, "browser default chrome edge firefox"))
 
+        mc = self._card("island_modules", "Island modules", "grid")
+        self._add(mc, self._switch("IslandDeck", "Modules in the island", "Hover the island (or right-click > Modules) for a deck of small pages. Drag files onto it to park them.", True), divider=False)
+        self._add(mc, self._switch("IslandDeckHover", "Open them by hovering", "Rest the mouse on the island for half a second. Off = right-click > Modules only.", True))
+        from Frontend.GUI.island.modules import ALL, enabled_modules
+        on = set(enabled_modules())
+        descs = {"music": "Now playing, with controls", "today": "Today's reminders, tasks and timers", "focus": "Pomodoro: 25 min focus, 5 / 15 min breaks",
+                 "todo": "Open tasks - tick them off or add one", "shelf": "Park files and drag them out anywhere", "clipboard": "Your last copies, in memory only",
+                 "water": "Glasses of water against a daily goal", "system": "CPU, memory, GPU and network"}
+        colors = {"music": "#FF375F", "today": "#FF453A", "focus": "#FF9F0A", "todo": "#30D158", "shelf": "#40C8E0", "clipboard": "#5E5CE6", "water": "#0A84FF",
+                  "system": "#64D2FF"}
+        for k, label, ic in ALL:
+            sw = Switch(k in on); sw.setToolTip(f"{label}\n{descs[k]}"); sw.toggled.connect(self._touch)
+            self.f[f"IslandMod_{k}"] = (sw, "switch")
+            self._add(mc, Row(label, descs[k], sw, f"island module {k}", tile=(ic, colors[k])))
+        self._add(mc, self._text("WaterGoalMl", "Daily water goal (ml)", "Used by the Water module.", ph="2000", width=120))
+        ac = self._card("island_live", "Live activities", "bell")
+        self._add(ac, self._switch("IslandActivities", "Show live activities", "Small moments in the island that go away by themselves.", True), divider=False)
+        for key, title, desc, tile in (("IslandActCharging", "Charging and battery", "Charger connected or removed, battery low.", ("battery-charging", "#30D158")),
+                                       ("IslandActDevices", "Headphones and speakers", "When the sound output changes - AirPods, a headset, a Bluetooth speaker.", ("headphones", "#0A84FF")),
+                                       ("IslandActCopied", "Copied", "Text, links, images or files you copy.", ("clipboard", "#FF9F0A")),
+                                       ("IslandActScreenshots", "Screenshot saved", "New screenshots in Pictures > Screenshots - click to open.", ("image", "#BF5AF2")),
+                                       ("IslandClipboardHistory", "Remember copied text", "Keeps your last 20 copies in memory (never on disk) for the Clipboard module.", ("list", "#5E5CE6"))):
+            sw = Switch(Config.flag(key, True)); sw.setToolTip(f"{title}\n{desc}"); sw.toggled.connect(self._touch)
+            self.f[key] = (sw, "switch")
+            self._add(ac, Row(title, desc, sw, key, tile=tile))
+
         # ---------------- Appearance
         c = self._card("look", "Appearance", "sun")
         self._add(c, self._seg("ThemeMode", "Theme", "System follows Windows. Changes preview instantly.", theme.MODES, live=True))
@@ -431,8 +462,53 @@ class SettingsPage(QWidget):
                               ("Import settings", "Import settings\nLoad settings from a file made by Export. Your API keys are never touched.", self._import_settings)):
             b = QPushButton(text); b.setProperty("kind", "ghost"); b.setCursor(Qt.PointingHandCursor); b.setToolTip(tip); b.clicked.connect(fn); br.addWidget(b)
         br.addStretch(); w = QWidget(); w.setLayout(br); c.body.addWidget(w)
+
+        pc = self._card("safety_pin", "Security PIN", "lock")
+        txt = QLabel("Jarvis asks for this PIN before it switches Wi-Fi, Bluetooth, the mobile hotspot or airplane mode - by voice or text. "
+                     "Without a PIN those switches are refused. Only a scrambled fingerprint of it is stored; it is never shown, logged or kept in the chat. "
+                     "Three wrong tries lock it for five minutes."); txt.setWordWrap(True); txt.setProperty("role", "muted")
+        pc.body.addWidget(txt)
+        pr = QHBoxLayout()
+        self.pin_state = Pill("", "muted"); pr.addWidget(self.pin_state)
+        self.pin_set_btn = QPushButton(""); self.pin_set_btn.setProperty("kind", "primary"); self.pin_set_btn.setCursor(Qt.PointingHandCursor)
+        self.pin_set_btn.clicked.connect(self._set_pin); pr.addWidget(self.pin_set_btn)
+        self.pin_rm_btn = QPushButton("Remove PIN"); self.pin_rm_btn.setProperty("kind", "ghost"); self.pin_rm_btn.setCursor(Qt.PointingHandCursor)
+        self.pin_rm_btn.clicked.connect(lambda: self._set_pin(remove=True)); pr.addWidget(self.pin_rm_btn)
+        pr.addStretch(); w = QWidget(); w.setLayout(pr); pc.body.addWidget(w)
+        self._pin_ui()
         self.body.addStretch(1)
         self._style_nav("general")
+
+    # ------------------------------------------------------------ PIN
+    def _pin_ui(self):
+        from Backend.core import Pin
+        on = Pin.is_set()
+        self.pin_state.set("PIN is set" if on else "No PIN yet", "ok" if on else "warn")
+        self.pin_set_btn.setText("Change PIN" if on else "Set a PIN")
+        self.pin_rm_btn.setVisible(on)
+
+    def _set_pin(self, remove=False):
+        from Backend.core import Pin
+        from Frontend.GUI.pages.productivity import EditDialog
+        fields = [("cur", "Current PIN", "pin", "", "Your current PIN")] if Pin.is_set() else []
+        if not remove:
+            fields += [("new", "New PIN (4-8 digits)", "pin", "", ""), ("again", "New PIN again", "pin", "", "")]
+        d = EditDialog("Remove the PIN" if remove else ("Change the PIN" if Pin.is_set() else "Set a PIN"), fields, self)
+
+        def check(dlg):
+            if not remove and not Pin.valid(dlg.value("new")):
+                return "Use 4 to 8 digits."
+            if not remove and dlg.value("new") != dlg.value("again"):
+                return "The two PINs are different."
+            if Pin.is_set() and not Pin.verify(dlg.value("cur")):
+                return "The current PIN isn't right." + (" PIN entry is locked for a few minutes." if Pin.locked_for() else "")
+            return ""
+        d.validator = check
+        if d.exec_() != QDialog.Accepted:
+            return
+        ok, msg = Pin.set_pin("" if remove else d.value("new"), d.value("cur") if "cur" in d.w else "")
+        self.toast.emit("success" if ok else "warn", "Security PIN", msg)
+        self._pin_ui()
 
     # ------------------------------------------------------------ helpers
     def _open(self, path):
@@ -441,12 +517,20 @@ class SettingsPage(QWidget):
         except Exception as e:
             self.toast.emit("warn", "Couldn't open", str(e)[:100])
 
+    TILES = {"general": "#8E8E93", "ai": "#BF5AF2", "voice": "#FF375F", "audio": "#FF9F0A", "images": "#30D158", "island": "#0A84FF", "look": "#5E5CE6",
+             "safety": "#FF453A"}
+
     def _style_nav(self, active):
+        from PyQt5.QtGui import QIcon
         for k, (b, ic) in self.navs.items():
             on = k == active
-            b.setIcon(icons.icon(ic, theme.C["accent"] if on else theme.C["muted"], 18))
-            b.setStyleSheet(f"QPushButton{{text-align:left; border:none; border-radius:10px; padding:9px 12px; font-weight:{600 if on else 400};"
-                            f"background:{theme.C['hover'] if on else 'transparent'}; color:{theme.C['accent'] if on else theme.C['text']};}}"
+            if not hasattr(b, "_tile_icon"):
+                from Frontend.GUI.widgets import tile_pixmap
+                b._tile_icon = QIcon(tile_pixmap(ic, self.TILES.get(k, theme.C["accent"]), 24))
+                b.setIconSize(QSize(24, 24))
+            b.setIcon(b._tile_icon)
+            b.setStyleSheet(f"QPushButton{{text-align:left; border:none; border-radius:10px; padding:7px 10px; font-weight:{600 if on else 400};"
+                            f"background:{theme.col('accent', 34).name(QColor.HexArgb) if on else 'transparent'}; color:{theme.C['text']};}}"
                             f"QPushButton:hover{{background:{theme.C['hover']};}}")
 
     def _spy(self, _v=0):
@@ -552,6 +636,9 @@ class SettingsPage(QWidget):
     def save(self, quiet=False):
         try:
             data = {k: self._val(k) for k in self.f}
+            from Frontend.GUI.island.modules import ALL
+            if any(k.startswith("IslandMod_") for k in data):
+                data["IslandModules"] = ",".join(k for k, _, _ in ALL if data.pop(f"IslandMod_{k}", "Off") == "On") or "today"
             for k in ("GroqAPIKey", "OpenAIAPIKey", "SerpAPIKey", "HuggingFaceAPIKey", "PORCUPINE_ACCESS_KEY", "ModelName"):
                 if k in data:
                     data[k] = LLM.clean_secret(data[k]) if k.endswith(("Key", "KEY")) or k.endswith("Model") or k == "ModelName" else data[k]
@@ -581,7 +668,10 @@ class SettingsPage(QWidget):
         self._loading = True
         for k, (w, kind) in self.f.items():
             v = Config.get(k)
-            if kind == "switch":
+            if kind == "switch" and k.startswith("IslandMod_"):
+                from Frontend.GUI.island.modules import enabled_modules
+                w.setChecked(k[len("IslandMod_"):] in enabled_modules())
+            elif kind == "switch":
                 w.setChecked(Config.flag(k, False))
             elif kind in ("seg", "swatch"):
                 w.set(v or (theme.MODES[0] if k == "ThemeMode" else "Blue"))

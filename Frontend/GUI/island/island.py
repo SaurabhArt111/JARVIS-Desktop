@@ -11,6 +11,9 @@ Voice     listening / thinking / speaking show an island bar with your orb + rib
           Home page with no background at all.
 Answers   rich results (weather, system, reminders, music ...) appear as the designed widgets; pictures show the dot-matrix animation
           and dissolve into the finished image.
+Modules   hover the island: a deck of pages - music, today, focus timer, to-do, file shelf, clipboard, water, system (Frontend/GUI/island/modules.py).
+          Drag files onto the island to park them on the shelf.
+Moments   live activities come and go by themselves: charger, headphones, copied, screenshot saved, focus finished, Wi-Fi / Bluetooth switched.
 Beyond a notification pill: it is sized by its content (no clipping), follows the display you choose, stays above full-screen apps
 and queues nothing behind your back - a new request simply replaces the old card, while the chat keeps its history.
 """
@@ -27,7 +30,7 @@ from Backend.core import Config
 from Backend.ai import LLM
 from Frontend.GUI.visuals import cards
 from Frontend.GUI import icons, theme
-from Frontend.GUI.island import islandshapes, islandwidgets, taskbarstyle
+from Frontend.GUI.island import islandshapes, islandwidgets, modules, taskbarstyle
 from Frontend.GUI.visuals.glass import GlassOrb
 from Frontend.GUI.island.islandchat import ChatPanel
 from Frontend.GUI.theme import col
@@ -85,6 +88,7 @@ def window_origin(bottom, mon, win_w, win_h, overlap=TASKBAR_OVERLAP, fullscreen
 class DynamicIsland(QWidget):
     openChatRequested = pyqtSignal()
     openMainRequested = pyqtSignal()
+    openPageRequested = pyqtSignal(str)          # a module asks for a page of the main window (e.g. To-do -> Productivity)
     submitText = pyqtSignal(str)
     micRequested = pyqtSignal()
     stopRequested = pyqtSignal()
@@ -173,6 +177,10 @@ class DynamicIsland(QWidget):
         e.mutedChanged.connect(lambda _m: self._sync_voice())
         e.imageEvent.connect(self._on_image_event)
         self._track = getattr(e, "track", None)
+        self.setAcceptDrops(True)
+        self._deck = None
+        self._acts = modules.ActivityWatcher(self)
+        self._acts.activity.connect(self.show_activity)
 
     # ------------------------------------------------------------------ the animated rectangle
     def _get_pill(self):
@@ -1289,6 +1297,91 @@ class DynamicIsland(QWidget):
         self._present_widget("widget", "accent", wrap, w, h, duration=380)
         self._dismiss.start(int(secs * 1000))
 
+    # ------------------------------------------------------------------ modules deck + live activities
+    def show_deck(self, page=None, hover=False):
+        """The module deck (music, today, focus, to-do, shelf, clipboard, water, system)."""
+        if not self.enabled or not Config.flag("IslandDeck", True):
+            return
+        pal = self._pal()
+        deck = modules.ModuleDeck(pal, self.engine, self, start=page)
+        deck.chatRequested.connect(self.show_chat)
+        deck.closeRequested.connect(self.collapse)
+        deck.openPage.connect(lambda k: (self.openPageRequested.emit(k), self.collapse()))
+        self._deck = deck
+        self._widget_hover = hover
+        hint = deck.sizeHint()
+        self._present_widget("deck", "accent", deck, hint.width() + 36, hint.height() + 8, duration=380)
+        if hover:
+            self._dismiss.stop()
+
+    def show_activity(self, ev):
+        """A live activity: a small pill that tells you something happened (only while the island has nothing else to show)."""
+        if not self.enabled or self.mode not in ("idle", "hidden", "stream", "activity"):
+            return
+        if not Config.flag("IslandActivities", True):
+            return
+        pal = self._pal()
+        w = QWidget(); w.setAttribute(Qt.WA_TranslucentBackground)
+        row = QHBoxLayout(w); row.setContentsMargins(6, 0, 10, 0); row.setSpacing(12)
+        color = QColor(ev.get("color") or pal["accent"])
+        ic = QLabel(); ic.setFixedSize(34, 34); ic.setAlignment(Qt.AlignCenter)
+        ic.setPixmap(icons.pixmap(ev.get("icon", "info"), color.name(), 18))
+        ic.setStyleSheet(f"background:{QColor(color.red(), color.green(), color.blue(), 46).name(QColor.HexArgb)}; border-radius:17px;")
+        row.addWidget(ic)
+        col = QVBoxLayout(); col.setSpacing(0)
+        t = QLabel(ev.get("title", "")); t.setFont(theme.font(11, True)); t.setStyleSheet(f"color:{pal['text']}; background:transparent;")
+        s = QLabel(ev.get("sub", "")); s.setFont(theme.font(9)); s.setStyleSheet(f"color:{pal['muted']}; background:transparent;")
+        col.addWidget(t); col.addWidget(s)
+        row.addLayout(col, 1)
+        if ev.get("value"):
+            v = QLabel(ev["value"]); v.setFont(theme.font(15, True)); v.setStyleSheet(f"color:{pal['text']}; background:transparent;")
+            row.addWidget(v)
+        if ev.get("path"):
+            pm = QLabel(); pm.setFixedSize(52, 34); pm.setStyleSheet("background:transparent; border-radius:6px;")
+            from PyQt5.QtGui import QPixmap
+            px = QPixmap(ev["path"])
+            if not px.isNull():
+                pm.setPixmap(px.scaled(52, 34, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation).copy(0, 0, 52, 34))
+                row.addWidget(pm)
+        self._activity = ev
+        fm = t.fontMetrics()
+        wdt = max(300, min(440, 120 + max(fm.horizontalAdvance(ev.get("title", "")), fm.horizontalAdvance(ev.get("sub", ""))) + (70 if ev.get("value") else 0)))
+        self._present_widget("activity", "accent", w, wdt, 58, duration=320)
+        self._dismiss.start(9000 if ev.get("sticky") else 3200)
+
+    def _open_activity(self):
+        ev = getattr(self, "_activity", None) or {}
+        if ev.get("path"):
+            try:
+                import os
+                os.startfile(ev["path"])                                  # noqa: S606 (Windows)
+            except Exception:
+                pass
+        elif ev.get("icon") == "clock":
+            self.show_deck("focus")
+            return
+        self.collapse()
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls() and self.mode in ("idle", "hidden", "stream", "activity", "deck") and "shelf" in modules.enabled_modules():
+            e.acceptProposedAction()
+            if self.mode != "deck":
+                self.show_deck("shelf")
+            elif self._deck is not None:
+                self._deck.go_key("shelf")
+
+    def dropEvent(self, e):
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            from Backend.productivity import Focus
+            Focus.shelf_add(paths)
+            if self._deck is not None and self.mode == "deck":
+                try:
+                    self._deck.pages["shelf"].refresh()
+                except (KeyError, RuntimeError):
+                    pass
+            e.acceptProposedAction()
+
     def show_notify(self, ev):
         is_timer = ev["type"] == "timer_done"
         title = f"{ev['label']} finished" if is_timer else "Reminder"
@@ -1341,7 +1434,7 @@ class DynamicIsland(QWidget):
     # ------------------------------------------------------------------ engine hooks
     def _on_track(self, tr):
         self._track = tr
-        if self.mode == "widget" and getattr(self, "_music_panel", None) is not None:
+        if self.mode in ("widget", "deck") and getattr(self, "_music_panel", None) is not None:
             try:
                 self._music_panel.set_track(tr)
             except RuntimeError:
@@ -1455,10 +1548,16 @@ class DynamicIsland(QWidget):
     def _single_click(self):
         if self.mode == "idle":
             self.show_chat()
+        elif self.mode == "activity":
+            self._open_activity()
         elif self.mode == "stream":
             self.show_stream_options()
 
     def _hover_open(self):
+        if self.mode == "idle" and self._hover and Config.flag("IslandDeck", True) and Config.flag("IslandDeckHover", True):
+            playing = bool(self._track and self._track.playing)
+            self.show_deck("music" if playing else None, hover=True)
+            return
         if self.mode == "idle" and self._hover and self._track and self._track.playing and Config.flag("IslandMusicHover", True):
             self.show_widget({"type": "music", "title": self._track.title, "artist": self._track.artist, "app": self._track.app,
                               "status": self._track.status, "position": self._track.position, "duration": self._track.duration}, secs=3.0, hover=True)
@@ -1469,10 +1568,11 @@ class DynamicIsland(QWidget):
             self.update()
         if self.mode == "streamopts":
             self._dismiss.stop()
-        if self.mode in ("result", "notify", "widget"):
+        if self.mode in ("result", "notify", "widget", "deck", "activity"):
             self._dismiss.stop()
-        if self.mode == "idle" and self._track and self._track.playing and Config.flag("IslandMusicHover", True):
-            self._hover_timer.start(450)
+        if self.mode == "idle" and ((Config.flag("IslandDeck", True) and Config.flag("IslandDeckHover", True))
+                                    or (self._track and self._track.playing and Config.flag("IslandMusicHover", True))):
+            self._hover_timer.start(500)
         super().enterEvent(e)
 
     def leaveEvent(self, e):
@@ -1486,11 +1586,15 @@ class DynamicIsland(QWidget):
             self._dismiss.start(2500)
         elif self.mode == "widget":
             self._dismiss.start(1400 if getattr(self, "_widget_hover", False) else 2500)
+        elif self.mode == "deck":
+            self._dismiss.start(1600 if getattr(self, "_widget_hover", False) else 6000)
+        elif self.mode == "activity":
+            self._dismiss.start(1800)
         super().leaveEvent(e)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
-            if self.mode in ("idle", "stream"):
+            if self.mode in ("idle", "stream", "activity"):
                 self._click_timer.start(QApplication.doubleClickInterval() + 30)   # wait: could be a double-click
             elif self.mode in ("listening",):
                 self.engine.cancel()
@@ -1510,6 +1614,8 @@ class DynamicIsland(QWidget):
                         f"QMenu::item{{padding:7px 22px 7px 12px; border-radius:6px;}} QMenu::item:selected{{background:{pal['accent']}; color:white;}}"
                         f"QMenu::separator{{height:1px; background:{pal['border']}; margin:5px 4px;}}")
         m.addAction("Chat", self.show_chat)
+        if Config.flag("IslandDeck", True):
+            m.addAction("Modules", self.show_deck)
         w = m.addMenu("Widgets")
         w.setStyleSheet(m.styleSheet())
         w.addAction("Music", lambda: self.show_widget({"type": "music", "title": getattr(self._track, "title", ""), "artist": getattr(self._track, "artist", ""),

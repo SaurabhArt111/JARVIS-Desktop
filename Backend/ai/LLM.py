@@ -385,6 +385,83 @@ class Ollama(Provider):
         r = requests.get(self.url() + "/api/tags", timeout=4)
         return [m["name"] for m in r.json().get("models", [])]
 
+    # --- used as the Windows-trusted engine when Smart App Control blocks Jarvis' own (Ollama's programs are signed)
+    def exe(self):
+        import os, shutil
+        p = shutil.which("ollama")
+        if p:
+            return p
+        cand = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama", "ollama.exe")
+        return cand if os.path.isfile(cand) else ""
+
+    _start_ts = 0.0
+
+    def start(self, wait=8.0) -> bool:
+        """Start `ollama serve` hidden if Ollama is installed but not running (at most every 2 minutes)."""
+        if self.running(True):
+            return True
+        exe = self.exe()
+        if not exe or time.time() - self._start_ts < 120:
+            return False
+        self._start_ts = time.time()
+        import subprocess, sys
+        try:
+            subprocess.Popen([exe, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                             creationflags=(0x08000000 | 0x00000008) if sys.platform == "win32" else 0)
+        except OSError as e:
+            log.info("could not start Ollama: %s", e)
+            return False
+        end = time.time() + wait
+        while time.time() < end:
+            if self.running(True):
+                return True
+            time.sleep(0.3)
+        return False
+
+    def small_model(self) -> str:
+        """The quickest installed model for reading commands (the setting, else the smallest-looking one)."""
+        found = self.discover(True) if self.running() else []
+        want = Config.get("OllamaFastModel", "qwen2.5:0.5b").strip()
+        if want in found:
+            return want
+        def size(m):
+            r = re.search(r"(\d+(?:\.\d+)?)\s*([bm])\b", m.lower())
+            return (float(r.group(1)) / (1000 if r.group(2) == "m" else 1)) if r else 99.0
+        return sorted(found, key=size)[0] if found else ""
+
+    def chat_json(self, messages, schema, timeout=30, model="") -> str:
+        """An answer forced into the JSON shape `schema` (Ollama's structured outputs)."""
+        model = model or self.small_model()
+        if not model:
+            raise LLMError("Ollama has no models installed.", "model", "ollama")
+        try:
+            r = requests.post(self.url() + "/api/chat", json={"model": model, "messages": messages, "format": schema, "stream": False, "keep_alive": "15m",
+                                                             "options": {"temperature": 0, "num_predict": 200}}, timeout=max(timeout, 60))
+        except requests.RequestException:
+            raise LLMError("Local Ollama stopped responding.", "network", "ollama")
+        if r.status_code != 200:
+            _raise_http("ollama", r, model)
+        _tls.model = model
+        return r.json().get("message", {}).get("content", "")
+
+    def pull(self, model, progress=lambda pct, text: None) -> tuple:
+        """Download a model into Ollama (streams progress). Returns (ok, message)."""
+        try:
+            with requests.post(self.url() + "/api/pull", json={"model": model, "stream": True}, stream=True, timeout=30) as r:
+                if r.status_code != 200:
+                    return False, _err_message(r)
+                for line in r.iter_lines():
+                    if not line:
+                        continue
+                    j = json.loads(line)
+                    if j.get("error"):
+                        return False, j["error"]
+                    progress(int(100 * j.get("completed", 0) / j["total"]) if j.get("total") else 0, j.get("status", ""))
+            self.reset()
+            return True, f"{model} is ready."
+        except Exception as e:
+            return False, f"Download failed: {e}"
+
     def chat(self, messages, temperature, max_tokens, timeout, role):
         if not self.running(True):
             raise LLMError("Ollama isn't running.", "network", "ollama")
@@ -469,7 +546,7 @@ class Builtin(Provider):
     """Jarvis' own local AI (Backend/ai/LocalLLM.py): a llama.cpp engine + GGUF models that Jarvis downloads and runs itself.
     No account, no network, nothing leaves the PC. Which model answers (tiny 'fast' one or the bigger 'smart' one) is decided there."""
     name = "builtin"
-    _KIND = {"setup": "model", "memory": "model", "model": "model", "engine": "network", "error": "error"}
+    _KIND = {"setup": "model", "memory": "model", "model": "model", "engine": "network", "error": "error", "blocked": "setup"}
 
     def configured(self):
         from Backend.ai import LocalLLM

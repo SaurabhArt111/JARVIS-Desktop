@@ -395,6 +395,13 @@ def _one(t, ctx, raw=None):
         extra = f" Battery {b['percent']} percent{' and charging' if b['plugged'] else ''}." if b else ""
         return Result(f"CPU is at {s['cpu']:.0f} percent, memory {s['ram']:.0f} percent, disk {s['disk']:.0f} percent.{extra}",
                       icon="cpu", card={"type": "stats", **{k: v for k, v in s.items()}})
+    _R = r"(wi-?fi|bluetooth|blue tooth|(?:mobile )?hotspot|air ?plane mode|aeroplane mode|flight mode|airplane)"
+    m = re.match(rf"^(?:turn|switch|put)\s+(on|off)\s+(?:the\s+|my\s+)?{_R}$", t) or re.match(rf"^(?:turn|switch|put)\s+(?:the\s+|my\s+)?{_R}\s+(on|off)$", t)
+    if m:
+        on, what = (m.group(1), m.group(2)) if m.group(1) in ("on", "off") else (m.group(2), m.group(1))
+        from Backend.ai import Tools
+        o = Tools.execute("radio", {"action": on, "radio": what.replace("blue tooth", "bluetooth").replace(" ", "")}, ctx)
+        return o.result or Result(o.text, ok=o.ok, icon="wifi")
     m = re.match(r"^(?:open|show|go to) (wi-?fi|bluetooth|display|sound|network|battery|apps|windows update|privacy|notifications) settings$", t)
     if m:
         page = {"wifi": "network-wifi", "wi-fi": "network-wifi", "bluetooth": "bluetooth", "display": "display", "sound": "sound",

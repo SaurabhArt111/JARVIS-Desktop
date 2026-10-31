@@ -120,6 +120,17 @@ DEFAULTS = {
     "AssistantVoice": "en-GB-RyanNeural",
     "SpeakReminders": "On",          # speak reminders and finished timers out loud
     "SpeakReplies": "Off",   # also speak replies to TYPED messages (voice requests are always spoken)
+    "GreetAtLogin": "On",
+    "IslandDeck": "On",             # the module deck in the Dynamic Island
+    "IslandDeckHover": "On",        # hovering the idle island opens it
+    "IslandModules": "music,today,focus,todo,shelf,clipboard,water,system",
+    "IslandActivities": "On",       # live activities: charger, headphones, copied, screenshot, focus finished
+    "IslandActCharging": "On",
+    "IslandActDevices": "On",
+    "IslandActCopied": "On",
+    "IslandActScreenshots": "On",
+    "IslandClipboardHistory": "On", # remember the last copied texts (memory only) for the Clipboard module
+    "WaterGoalMl": "2000",           # also say the greeting when Jarvis starts with Windows (in the tray)
     "BargeIn": "On",                # interrupt Jarvis by talking while it speaks (works best with headphones)
     "FollowUp": "On",               # after a spoken answer, keep listening a few seconds so you can just carry on talking
     "SoundNotifications": "On",
@@ -141,7 +152,9 @@ DEFAULTS = {
     "LocalGPU": "auto",             # auto | cpu | vulkan | cuda | off
     "LocalThreads": "auto",         # auto or a number of CPU threads
     "LocalKeepAliveMin": "10",      # minutes a model stays in memory after its last use (0 = never unload)
-    "UseOllama": "On",              # use Ollama too when it is already running on this PC (nothing to set up)
+    "UseOllama": "On",
+    "OllamaFastModel": "qwen2.5:0.5b",   # the Ollama model that reads commands when Jarvis' own engine is blocked by Windows
+    "LocalTryOtherBuilds": "On",    # Windows blocked the engine: look for a recent build it accepts              # use Ollama too when it is already running on this PC (nothing to set up)
     "MicEnabled": "On",
     "MicDevice": "",
     "STTEngine": "google",          # google | whisper

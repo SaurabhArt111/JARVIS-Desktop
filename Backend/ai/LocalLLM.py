@@ -372,6 +372,13 @@ def base_variant() -> str:
 
 def _engine_component(variant: str) -> C.ArchiveComponent:
     def resolve():
+        pin = Config.get(f"LocalEnginePin_{variant}", "").strip()      # a build Windows accepts (see LocalEngine.find_trusted_build)
+        if pin:
+            tag, assets = C._release_by_tag(LLAMA_REPO, pin)
+            want = pick_engine_assets([a[0] for a in assets], variant)
+            if want:
+                by = dict(assets)
+                return tag, [(by[w], w) for w in want]
         return C.find_release(LLAMA_REPO, lambda names: pick_engine_assets(names, variant))
     nice = {"cpu": "Processor (works everywhere)", "vulkan": "Graphics card (Vulkan: AMD, Intel Arc, NVIDIA)", "cuda": "NVIDIA graphics card (CUDA)"}[variant]
     return C.ArchiveComponent(id=f"engine:llama:{variant}", title=f"Local AI engine - {nice}", group="Local AI engine", kind="engine",
@@ -516,7 +523,78 @@ class LocalEngine:
 
     # --- state
     def configured(self) -> bool:
-        return Config.flag("LocalAI", True) and installed_engine()[1] is not None and bool(installed_models())
+        return Config.flag("LocalAI", True) and installed_engine()[1] is not None and bool(installed_models()) and not self.blocked()
+
+    def blocked(self) -> dict:
+        """{} normally; when Windows refused the installed engine build: {"variant", "build", "file", "app_control"}."""
+        v, comp = installed_engine()
+        if comp is None:
+            return {}
+        b = Config.get("LocalEngineBlocked", "")
+        if not b or b != f"{v}:{comp.version()}":
+            return {}
+        return {"variant": v, "build": comp.version(), "file": Config.get("LocalEngineBlockedFile", ""), "app_control": Runner.app_control_state(),
+                "searching": self._searching}
+
+    _searching = False
+
+    def _mark_blocked(self, variant, comp, err):
+        Config.save({"LocalEngineBlocked": f"{variant}:{comp.version()}", "LocalEngineBlockedFile": getattr(err, "file", "") or ""})
+        tried = [t for t in Config.get("LocalBlockedBuilds", "").split(",") if t]
+        if comp.version() and comp.version() not in tried:
+            Config.save({"LocalBlockedBuilds": ",".join((tried + [comp.version()])[-12:])})
+        log.warning("Windows blocked the AI engine %s (%s): %s", comp.version(), variant, err)
+        _notify("blocked", f"Windows blocked the AI engine ({getattr(err, 'file', '') or 'unsigned program'}).")
+        if Config.flag("LocalTryOtherBuilds", True):
+            self.find_trusted_build(variant)
+
+    def find_trusted_build(self, variant="cpu", max_tries=4, wait=False):
+        """Windows' Smart App Control trusts some llama.cpp builds and not others (it decides per file, by reputation). Look through recent
+        builds for one whose files Windows lets run, install it and pin it. Runs in the background; reports through `listeners`."""
+        if self._searching:
+            return
+
+        def work():
+            self._searching = True
+            try:
+                comp = C.manager.get(f"engine:llama:{variant}")
+                tried = set(t for t in Config.get("LocalBlockedBuilds", "").split(",") if t)
+                tried.add(comp.version() if comp is not None else "")
+                n = 0
+                for tag, assets in C._recent_releases(LLAMA_REPO, 20):
+                    if tag in tried or not pick_engine_assets([a[0] for a in assets], variant):
+                        continue
+                    if n >= max_tries:
+                        break
+                    n += 1
+                    _notify("searching", f"Trying engine build {tag}…")
+                    Config.save({f"LocalEnginePin_{variant}": tag})
+                    t = C.manager.install(f"engine:llama:{variant}", wait=True)
+                    if t.state != "done":
+                        continue
+                    ok, why = engine_runs(C.manager.get(f"engine:llama:{variant}"))
+                    if ok:
+                        Config.save({"LocalEngineBlocked": "", "LocalEngineBlockedFile": ""})
+                        log.info("engine build %s runs on this PC - pinned", tag)
+                        _notify("unblocked", f"Found an engine build Windows allows ({tag}). Offline AI is working again.")
+                        return
+                    tried.add(tag)
+                    Config.save({"LocalBlockedBuilds": ",".join(sorted(tried - {""}))[-400:],
+                                 "LocalEngineBlocked": f"{variant}:{tag}", "LocalEngineBlockedFile": why})
+                Config.save({f"LocalEnginePin_{variant}": ""})
+                _notify("still_blocked", "Windows blocked every recent engine build. See the Local AI page for your options.")
+            except Exception:
+                log.exception("searching for a trusted engine build failed")
+            finally:
+                self._searching = False
+        if wait:
+            work()
+        else:
+            threading.Thread(target=work, daemon=True, name="trusted-build").start()
+
+    def clear_block(self):
+        """Forget a block (after the user turned Smart App Control off, say) so the engine is tried again."""
+        Config.save({"LocalEngineBlocked": "", "LocalEngineBlockedFile": "", "LocalBlockedBuilds": ""})
 
     def runtime_ready(self) -> bool:
         return installed_engine()[1] is not None
@@ -592,6 +670,9 @@ class LocalEngine:
                     self._servers[m.id] = s
                     self.last_error = ""
                     return s
+                except Runner.BlockedError as e:
+                    self._mark_blocked(variant, comp, e)
+                    raise LocalError(BLOCKED_TEXT, "blocked")
                 except Runner.ServerError as e:
                     last = e
                     if variant != "cpu" and re.search(r"cuda|vulkan|gpu|device|ggml|driver", str(e) + s.log_tail(), re.I) and not re.search(r"unknown|invalid argument", str(e), re.I):
@@ -668,6 +749,39 @@ class LocalEngine:
                 msg = r.text[:150]
             raise LocalError(f"The local model returned an error ({r.status_code}): {msg[:150]}", "model")
         return m, r.json()
+
+
+BLOCKED_TEXT = ("Windows blocked my offline AI engine (Smart App Control doesn't trust its unsigned files yet). I'm looking for a build Windows "
+                "accepts - meanwhile I use the cloud or Ollama if you have them, and simple commands still work.")
+listeners = []          # callbacks(event, text): blocked | searching | unblocked | still_blocked  (from worker threads)
+
+
+def _notify(event, text):
+    for cb in list(listeners):
+        try:
+            cb(event, text)
+        except Exception:
+            log.debug("local AI listener failed", exc_info=True)
+
+
+def engine_runs(comp) -> tuple:
+    """(ok, blocked file) - does Windows let this engine build load at all? `llama-server --version` loads every DLL it needs and exits."""
+    import subprocess
+    exe = comp.exe() if comp is not None else None
+    if exe is None:
+        return False, ""
+    try:
+        p = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=30, cwd=str(exe.parent),
+                           creationflags=0x08000000 if IS_WIN else 0)
+    except OSError as e:
+        if getattr(e, "winerror", None) in Runner._BLOCK_WINERR:
+            return False, exe.name
+        return False, ""
+    except subprocess.TimeoutExpired:
+        return True, ""
+    if Runner.is_block_exit(p.returncode):
+        return False, Runner.blocked_file(p.stdout + p.stderr) or "a DLL"
+    return True, ""
 
 
 engine = LocalEngine()

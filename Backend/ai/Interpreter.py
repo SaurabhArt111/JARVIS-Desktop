@@ -60,6 +60,9 @@ EXAMPLES = [
     ("which song is this", {"kind": "command", "calls": [{"tool": "media", "args": {"action": "now_playing"}}]}),
     ("set a timer for ten minutes", {"kind": "command", "calls": [{"tool": "timer", "args": {"action": "start", "duration": "10 minutes"}}]}),
     ("how's the weather", {"kind": "command", "calls": [{"tool": "weather", "args": {}}]}),
+    ("turn off wifi", {"kind": "command", "calls": [{"tool": "radio", "args": {"action": "off", "radio": "wifi"}}]}),
+    ("switch on blue tooth and the hotspot", {"kind": "command", "calls": [{"tool": "radio", "args": {"action": "on", "radio": "bluetooth"}},
+                                                                            {"tool": "radio", "args": {"action": "on", "radio": "hotspot"}}]}),
     ("add buy milk to my tasks", {"kind": "command", "calls": [{"tool": "task", "args": {"action": "add", "title": "buy milk"}}]}),
     ("how are you doing today", {"kind": "chat", "calls": []}),
     ("why is the sky blue", {"kind": "chat", "calls": []}),
@@ -111,12 +114,33 @@ def _prompt():
     return _cache["p"], _cache["s"]
 
 
-def available() -> bool:
+def _builtin_ok() -> bool:
     try:
         from Backend.ai import LocalLLM
         return LocalLLM.engine.configured() and LocalLLM.selected("fast") is not None
     except Exception:
         return False
+
+
+def _ollama():
+    """Ollama, when Jarvis' own engine can't run (Windows blocked it, or it isn't installed) and Ollama is there with a model."""
+    from Backend.ai import LLM
+    from Backend.core import Config
+    p = LLM.PROVIDERS["ollama"]
+    if not Config.flag("UseOllama", True):
+        return None
+    if not p.running():
+        try:
+            from Backend.ai import LocalLLM
+            if LocalLLM.engine.blocked():                     # Jarvis' engine is blocked: bring up the signed one if it is installed
+                p.start()
+        except Exception:
+            pass
+    return p if p.running() and p.small_model() else None
+
+
+def available() -> bool:
+    return _builtin_ok() or _ollama() is not None
 
 
 def _context(recent) -> str:
@@ -185,6 +209,13 @@ def read(text: str, recent=None, timeout: float = 25) -> Intent:
     from Backend.ai import LocalLLM
     prompt, sch = _prompt()
     msgs = [{"role": "system", "content": prompt}, {"role": "user", "content": _context(recent) + "user: " + text.strip() + "\nanswer:"}]
+    if not _builtin_ok():
+        p = _ollama()
+        if p is None:
+            raise ValueError("no local model to read commands")
+        intent = parse(p.chat_json(msgs, sch, timeout))
+        log.info("interpreter (ollama): %r -> %s %s", text[:80], intent.kind, intent.calls)
+        return intent
     try:
         _, j = LocalLLM.engine.complete("interpret", msgs, temperature=0.0, max_tokens=200, timeout=timeout, schema=sch)
     except LocalLLM.LocalError as e:
@@ -207,7 +238,7 @@ def prime(wait: bool = False) -> None:
     """Load the Quick model and let it read the (long, unchanging) instructions now - e.g. when the wake word is heard - so the request itself
     only has to read its own words. Once per loaded engine (it forgets when it is unloaded after idle minutes)."""
     from Backend.ai import LocalLLM
-    if not available():
+    if not _builtin_ok():
         return
 
     def go():

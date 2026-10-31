@@ -5,7 +5,11 @@
   sentences are synthesised in the background (much lower time-to-first-audio on long answers).
 * Fallbacks: Windows built-in SAPI (via PowerShell, no extra packages) or pyttsx3 when edge-tts / the network fails.
 * stop() is instant (barge-in) and generation-safe. Everything is logged and counted in Health.
+* Short phrases (greetings, confirmations) are cached as audio: instant and offline the next time.
+* The audio player is started once (thread-safe) and restarted by itself when the output device changes (headphones plugged in / Bluetooth).
 """
+import hashlib
+import os
 import asyncio
 import queue
 import re
@@ -33,6 +37,8 @@ _gen = 0
 _speaking = threading.Event()
 _proc = None
 _mixer_ok = None
+_mixer_lock = threading.Lock()
+CACHE_MAX_CHARS, CACHE_FILES = 140, 300
 POINTERS = ["The rest of the answer is on your screen.", "You'll find the full answer in the chat."]
 
 
@@ -93,36 +99,95 @@ def stop():
             pass
 
 
-def _mixer():
-    """Initialise pygame's mixer once, matched to edge-tts (24 kHz mono)."""
+def _mixer(reset=False):
+    """Start pygame's audio player once (thread-safe: the start-up warm-up and the first greeting used to race here and could leave it
+    broken). reset=True restarts it on the current default output device."""
     global _mixer_ok
-    if _mixer_ok is None:
-        try:
-            import pygame
-            pygame.mixer.pre_init(24000, -16, 1, 1024)
-            pygame.mixer.init()
-            _mixer_ok = True
-        except Exception as e:
-            log.warning("Audio output unavailable via pygame: %s", e)
-            Health.fail("tts", f"pygame mixer: {e}", "error")
-            _mixer_ok = False
-    return _mixer_ok
+    with _mixer_lock:
+        if reset and _mixer_ok:
+            try:
+                import pygame
+                pygame.mixer.quit()
+            except Exception:
+                pass
+            _mixer_ok = None
+        if _mixer_ok is None:
+            try:
+                import pygame
+                try:
+                    pygame.mixer.init(24000, -16, 1, 1024)              # matched to edge-tts (24 kHz mono)
+                except Exception:
+                    pygame.mixer.init()                                 # some devices refuse that format: let SDL pick and resample
+                _mixer_ok = True
+            except Exception as e:
+                log.warning("Audio output unavailable via pygame: %s", e)
+                Health.fail("tts", f"pygame mixer: {e}", "error")
+                _mixer_ok = False
+        return _mixer_ok
 
 
 def warmup():
     threading.Thread(target=_mixer, daemon=True, name="tts-warmup").start()
 
 
-async def _synth(text, path):
+async def _synth_once(text, path):
     import edge_tts
     com = edge_tts.Communicate(text, Config.get("AssistantVoice", "en-GB-RyanNeural"), rate="+6%")
     await asyncio.wait_for(com.save(str(path)), timeout=20)
 
 
+def _cache_path(text):
+    from Backend.core.Config import SOUND_DIR
+    key = hashlib.sha1(f"{Config.get('AssistantVoice', 'en-GB-RyanNeural')}|{text}".encode("utf-8")).hexdigest()[:20]
+    return SOUND_DIR / "cache" / f"{key}.mp3"
+
+
+def _cache_trim(d):
+    try:
+        files = sorted(d.glob("*.mp3"), key=lambda p: p.stat().st_mtime)
+        for p in files[:-CACHE_FILES]:
+            p.unlink()
+    except OSError:
+        pass
+
+
+async def _synth(text, path):
+    """Speech for `text` into `path`: from the phrase cache when it was said before, else edge-tts (one retry for a dropped connection)."""
+    import shutil
+    cp = _cache_path(text) if len(text) <= CACHE_MAX_CHARS else None
+    if cp is not None and cp.is_file() and cp.stat().st_size > 1000:
+        shutil.copyfile(cp, path)
+        try:
+            os.utime(cp)
+        except OSError:
+            pass
+        return
+    try:
+        await _synth_once(text, path)
+    except Exception as e:
+        log.info("edge-tts failed once (%s) - retrying", e.__class__.__name__)
+        await asyncio.sleep(0.4)
+        await _synth_once(text, path)
+    if cp is not None:
+        try:
+            cp.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, cp)
+            _cache_trim(cp.parent)
+        except OSError:
+            pass
+
+
 def _play(path, gen) -> bool:
     import pygame
-    pygame.mixer.music.load(str(path))
-    pygame.mixer.music.play()
+    try:
+        pygame.mixer.music.load(str(path))
+        pygame.mixer.music.play()
+    except Exception as e:                       # the output device changed or vanished: restart the player on the current one, once
+        log.info("audio player lost its device (%s) - restarting it", e)
+        if not _mixer(reset=True):
+            raise
+        pygame.mixer.music.load(str(path))
+        pygame.mixer.music.play()
     while pygame.mixer.music.get_busy():
         if gen != _gen:
             pygame.mixer.music.stop()

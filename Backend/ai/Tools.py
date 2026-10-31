@@ -733,6 +733,54 @@ def t_system(args, ctx) -> Outcome:
     return _res(r, info=act in ("battery", "network", "clipboard", "specs"))
 
 
+def t_radio(args, ctx) -> Outcome:
+    """Wi-Fi / Bluetooth / mobile hotspot / airplane mode. Reading the state is free; switching asks for the user's PIN first."""
+    from Backend.core import Pin
+    from Backend.system import Radios
+    act = _a(args, "action", default="status").lower()
+    radio = Radios.normalise(_a(args, "radio", "name", "what", "device"))
+    if act in ("status", "state", "check", "get") or not radio and act not in ("on", "off", "toggle"):
+        st = Radios.state()
+        parts = [f"{Radios.NAMES[k]} {st[k]}" for k in ("wifi", "bluetooth") if st.get(k) not in ("none", None)]
+        if st.get("hotspot") != "unavailable":
+            parts.append(f"hotspot {st['hotspot']}")
+        if st.get("airplane"):
+            parts.append("airplane mode on")
+        txt = ("Right now: " + ", ".join(parts) + ".") if parts else "I couldn't read the radios on this PC."
+        return Outcome(True, txt, Result(txt, icon="wifi", card={"type": "info", "title": "Connections", "subtitle": ", ".join(parts), "icon": "wifi"}), True)
+    if not radio:
+        return _fail("Which one - Wi-Fi, Bluetooth, hotspot or airplane mode?", "wifi")
+    if act == "toggle":
+        st = Radios.state()
+        act = "off" if (st.get("airplane") if radio == "airplane" else st.get(radio) == "on") else "on"
+    on = act in ("on", "enable", "start", "true")
+    name = Radios.NAMES[radio]
+    verb = f"turn {'on' if on else 'off'} {name}"
+    if not Pin.is_set():
+        txt = f"For safety I only {verb.split(' ', 1)[0]} radios after a PIN check, and no PIN is set yet. Set one in Settings > Safety & data > Security PIN."
+        return Outcome(False, txt, Result(txt, ok=False, icon="lock", kind="blocked", extra={"goto": None}))
+    if Pin.locked_for():
+        txt = f"Too many wrong PINs - try again in {Pin.locked_for() // 60 + 1} minutes."
+        return Outcome(False, txt, Result(txt, ok=False, icon="lock"))
+    icon = {"wifi": "wifi", "bluetooth": "bluetooth", "hotspot": "radio", "airplane": "send"}.get(radio, "wifi")
+
+    def answer(raw, c):
+        if not Pin.digits(raw):                                      # not a PIN at all: drop it without counting a wrong try
+            return Result(f"No PIN given, so I left {name} as it is.", ok=False, icon="lock", kind="chat")
+        if not Pin.verify(raw):
+            left = Pin.locked_for()
+            msg = f"That PIN isn't right, so I left {name} as it is." + (" PIN entry is locked for five minutes." if left else "")
+            return Result(msg, ok=False, icon="lock", kind="blocked")
+        ok, msg = Radios.switch(radio, on)
+        return Result(msg, ok=ok, icon=icon, kind="action", extra={"activity": {"icon": icon, "title": name, "subtitle": "On" if on else "Off"}} if ok else {})
+    dlg = getattr(ctx, "dialog", None)
+    if dlg is None:
+        return _fail("I can't ask for the PIN here.", "lock")
+    dlg.ask(answer, label="pin", ttl=60, secret=True)
+    q = f"What's your PIN to {verb}?"
+    return Outcome(True, f"PIN requested from the user (nothing switched yet). Say exactly: {q}", Result(q, icon="lock", kind="chat", extra={"expect_reply": True}))
+
+
 def t_keyboard(args, ctx) -> Outcome:
     act = _a(args, "action", default="type").lower()
     text = _a(args, "text", "keys", "key", "direction")
@@ -963,6 +1011,8 @@ SCHEMAS = [
     _t("image", "Generate a picture. Write a rich, specific prompt (subject, style, lighting, composition, mood). It shows up in the chat and island when ready.",
        {"prompt": _s("Detailed image description"), "style": _s("Optional style: photo, cinematic, anime, 3d, watercolor ..."), "aspect": _s("square | wide | tall"),
         "count": {"type": "integer", "description": "1-4 variations"}}, ["prompt"]),
+    _t("radio", "Wi-Fi, Bluetooth, mobile hotspot and airplane mode: status, on, off, toggle. Switching asks the user for their PIN (Jarvis does that itself).",
+       {"action": _s("status | on | off | toggle"), "radio": _s("wifi | bluetooth | hotspot | airplane")}, ["action"]),
     _t("keyboard", "Type text, press a key/shortcut or scroll in the window that has focus. Refused inside terminals.",
        {"action": _s("type | press | hotkey | scroll"), "text": _s("Text, key (enter, f5), shortcut (ctrl+t) or up/down")}, ["action"]),
     _t("calculate", "Exact arithmetic. Use for any maths with numbers.", {"expression": _s("e.g. 15% of 240, (12+5)*3")}, ["expression"]),
@@ -973,9 +1023,9 @@ SCHEMAS = [
 
 HANDLERS = {"open": t_open, "close": t_close, "play": t_play, "media": t_media, "window": t_window, "system": t_system, "reminder": t_reminder, "task": t_task, "agenda": t_agenda, "note": t_note,
             "timer": t_timer, "web_search": t_web_search, "search_in_browser": t_search_in_browser, "weather": t_weather, "message": t_message, "call": t_call,
-            "save_document": t_save_document, "image": t_image, "keyboard": t_keyboard, "calculate": t_calculate, "jarvis": t_jarvis}
+            "save_document": t_save_document, "image": t_image, "keyboard": t_keyboard, "calculate": t_calculate, "jarvis": t_jarvis, "radio": t_radio}
 
-ACTION_TOOLS = {"open", "close", "play", "window", "system", "message", "call", "save_document", "image", "keyboard", "search_in_browser", "jarvis", "timer", "reminder", "note", "media", "task"}
+ACTION_TOOLS = {"radio", "open", "close", "play", "window", "system", "message", "call", "save_document", "image", "keyboard", "search_in_browser", "jarvis", "timer", "reminder", "note", "media", "task"}
 
 
 _LEAD = r"^\W*(?:(?:hey|ok|okay|hi|yo)[\s,]+)?(?:jarvis[\s,]+)?(?:please[\s,]+)?(?:(?:can|could|would|will) you[\s,]+(?:please[\s,]+)?)?(?:go ahead and[\s,]+)?"
