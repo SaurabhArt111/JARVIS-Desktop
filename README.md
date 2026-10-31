@@ -15,14 +15,20 @@ cloud **and local** AI with automatic fallback. Windows 10/11 is the primary tar
   * `build_exe.bat` - runs PyInstaller with `JARVIS.spec` (one file, no console, icon, version info, resources). Recommended.
   * `build_with_auto_py_to_exe.bat` - writes `auto-py-to-exe.json` with this folder's paths (`python JARVIS.spec`) and opens
     auto-py-to-exe with every option already filled in; just press **Convert .py to .exe**. (Or in auto-py-to-exe: Settings > Configuration >
-    Import Config From JSON File.) If you set it up by hand: One File, Window Based, icon `Frontend\Graphics\Jarvis.ico`, add the folders
-    `Frontend\Icons`, `Frontend\Graphics`, `Frontend\Voice`; Advanced: `--name JARVIS`,
-    `--exclude-module openwakeword` (and `sklearn`, `scipy`), `--version-file version_info.txt`.
+    Import Config From JSON File.)
+  * **auto-py-to-exe set up by hand** - fine too: Script `main.py`, **One File**, **Window Based**, Icon `Frontend\Graphics\Jarvis.ico`;
+    Additional Files: **only** the folder `Frontend` (destination `Frontend/`); Advanced: `--name JARVIS`, `--version-file version_info.txt`,
+    `--exclude-module` `openwakeword`, `sklearn`, `scipy`. Do **not** add `.env` (your API keys would be inside the .exe for anyone to
+    unpack), `Backend`, `README.md`, `requirements.txt`, `.gitignore` or the .bat / .spec files - PyInstaller finds the code by itself.
+* **`Isolated subprocess crashed while importing package 'onnxruntime'`** (exit code 3221225477): PyInstaller's helper always loads Qt
+  (PyQt5) first, and ONNX Runtime loaded after Qt crashes on Windows. `sitecustomize.py` in this folder makes that helper load ONNX Runtime
+  first - automatically, for build_exe.bat, auto-py-to-exe and plain `pyinstaller` alike, without any extra option. (main.py uses the same
+  order when Jarvis runs.) Keep the file next to `main.py`; it does nothing anywhere else.
 * **"Python" in Task Manager.** Run from source, Windows names the process after the program that runs it - `pythonw.exe`, described as
   "Python" (and a virtual environment shows two: its small launcher plus the real interpreter). Only the built `JARVIS.exe` can carry its own
   name and icon there. Inside Jarvis, its own window is now listed as **JARVIS** with the Jarvis icon (Displays page, window cards) instead
   of "Pythonw".
-* **A clean folder.** Only what Jarvis needs ships now: `main.py`, `Backend/`, `Frontend/`, the build files and this README. No `Data/`,
+* **A clean folder.** Only what Jarvis needs ships now: `main.py`, `Backend/`, `Frontend/`, the build files (incl. `sitecustomize.py`) and this README. No `Data/`,
   `Components/`, `tools/` or `tests/` - your data and downloads live in `%LOCALAPPDATA%\Jarvis` (created on the first start), and the
   auto-py-to-exe settings come from `JARVIS.spec` itself. There is no `.env` in the folder either: settings and keys are in the hidden
   `JarvisData\config.env` (add or change keys in Settings; `.env.example` lists them).

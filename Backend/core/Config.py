@@ -114,8 +114,8 @@ def move_config(env_path: Path = None, old: Path = None) -> bool:
 def legacy_locations():
     """Where an older version kept its files: next to the program (and, for an .exe, next to the .exe itself)."""
     bases = [ROOT]
-    if FROZEN:
-        bases.append(Path(sys.executable).resolve().parent)
+    if FROZEN:                                 # ROOT is the .exe's own unpack folder then: never take a .env someone packed into the .exe
+        bases = [Path(sys.executable).resolve().parent]
     return [b for b in bases if b.resolve() != APP_HOME.resolve()]
 
 
