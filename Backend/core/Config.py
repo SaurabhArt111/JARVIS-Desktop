@@ -2,14 +2,17 @@
 r"""Central configuration: paths, .env access, logging.
 
 Program files (icons, graphics) are found relative to this project, so the app works no matter which folder it is launched from.
-YOUR files - settings (.env), chats, notes, reminders, pictures, logs - live in a per-user data folder that survives updates, restarts and (above all)
-packaging as an .exe, whose own folder is a temporary one that Windows clears:
+YOUR files live where they belong:
 
-    Windows        %LOCALAPPDATA%\Jarvis        (C:\Users\<you>\AppData\Local\Jarvis)
-    other systems  the project folder (development), or ~/.local/share/Jarvis when frozen
+    %LOCALAPPDATA%\Jarvis\Data            chats, notes, reminders, generated speech, logs        (easy to open from Settings)
+    %LOCALAPPDATA%\Jarvis\Components      the downloaded AI engine, models and other add-ons
+    %LOCALAPPDATA%\Jarvis\JarvisData      settings (config.env) - a hidden folder; API keys inside are sealed with Windows DPAPI
+    Pictures\Jarvis                       pictures Jarvis creates
+    Documents\Jarvis                      everything Jarvis writes for you (letters, essays, notes you asked it to save)
 
-The first start after an upgrade copies the old `.env` and `Data/` next to the program into the new folder (copy only - nothing is removed).
-JARVIS_HOME / JARVIS_ENV / JARVIS_DATA override the places (portable installs, tests).
+(other systems: the project folder in development, ~/.local/share/Jarvis when frozen; Pictures / Documents under your home folder.)
+An older `.env` (next to the program, or in %LOCALAPPDATA%\Jarvis) is moved into the hidden JarvisData folder at the first start.
+JARVIS_HOME / JARVIS_ENV / JARVIS_DATA / JARVIS_PICTURES / JARVIS_DOCUMENTS override the places (portable installs, tests).
 """
 import logging
 import os
@@ -42,8 +45,70 @@ def app_home() -> Path:
 
 
 APP_HOME = app_home()
-ENV_PATH = Path(os.environ["JARVIS_ENV"]) if os.environ.get("JARVIS_ENV") else APP_HOME / ".env"
+CONFIG_DIR = APP_HOME / "JarvisData"
+ENV_PATH = Path(os.environ["JARVIS_ENV"]) if os.environ.get("JARVIS_ENV") else CONFIG_DIR / "config.env"
 DATA_DIR = Path(os.environ["JARVIS_DATA"]) if os.environ.get("JARVIS_DATA") else APP_HOME / "Data"
+
+
+def hide(path: Path) -> None:
+    """Windows: give a file or folder the Hidden attribute (it stays fully usable; Explorer just doesn't list it unless asked to)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
+        if attrs != -1 and not attrs & 0x2:
+            ctypes.windll.kernel32.SetFileAttributesW(str(path), attrs | 0x2)
+    except Exception:
+        pass
+
+
+def _known_folder(guid: str, fallback: str) -> Path:
+    """A Windows known folder (follows OneDrive / a moved Pictures folder), else ~/<fallback>."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class GUID(ctypes.Structure):
+                _fields_ = [("d1", wintypes.DWORD), ("d2", wintypes.WORD), ("d3", wintypes.WORD), ("d4", ctypes.c_ubyte * 8)]
+            import uuid
+            u = uuid.UUID(guid)
+            g = GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+            p = ctypes.c_wchar_p()
+            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(p)) == 0:
+                path = Path(p.value)
+                ctypes.windll.ole32.CoTaskMemFree(p)
+                return path
+        except Exception:
+            pass
+    return Path.home() / fallback
+
+
+def pictures_dir() -> Path:
+    if os.environ.get("JARVIS_PICTURES"):
+        return Path(os.environ["JARVIS_PICTURES"])
+    return _known_folder("33E28130-4E1E-4676-835A-98395C3BC3BB", "Pictures") / "Jarvis"
+
+
+def documents_dir() -> Path:
+    if os.environ.get("JARVIS_DOCUMENTS"):
+        return Path(os.environ["JARVIS_DOCUMENTS"])
+    return _known_folder("FDD39AD0-238F-46AF-ADB4-6C85480369C7", "Documents") / "Jarvis"
+
+
+def move_config(env_path: Path = None, old: Path = None) -> bool:
+    r"""The settings file moved from %LOCALAPPDATA%\Jarvis\.env to the hidden JarvisData\config.env: move it once (never overwrite)."""
+    env_path, old = env_path or ENV_PATH, old or (APP_HOME / ".env")
+    try:
+        env_path.parent.mkdir(parents=True, exist_ok=True)
+        hide(env_path.parent)
+        if old.is_file() and not env_path.exists():
+            shutil.move(str(old), str(env_path))
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def legacy_locations():
@@ -86,6 +151,7 @@ def migrate_legacy(env_path: Path = None, data_dir: Path = None, sources=None) -
 
 if not os.environ.get("JARVIS_ENV") and not os.environ.get("JARVIS_DATA"):
     try:
+        move_config()
         _moved = migrate_legacy()
     except Exception:
         _moved = []
@@ -93,7 +159,8 @@ else:
     _moved = []
 CHATLOG_PATH = DATA_DIR / "ChatLog" / "ChatLog.json"
 NOTES_DIR = DATA_DIR / "Notes"
-CONTENT_DIR = DATA_DIR / "Content"
+CONTENT_DIR = documents_dir()            # what Jarvis writes for you
+PICTURES_DIR = pictures_dir()            # pictures Jarvis creates
 REMINDERS_PATH = DATA_DIR / "reminders.json"
 SOUND_DIR = DATA_DIR / "Sound"          # generated speech (replies/ and reminders/ subfolders)
 LOG_DIR = DATA_DIR / "Logs"
@@ -101,8 +168,31 @@ ICON_DIR = ROOT / "Frontend" / "Icons"
 GRAPHICS_DIR = ROOT / "Frontend" / "Graphics"
 VOICE_DIR = ROOT / "Frontend" / "Voice"
 
-for _d in (DATA_DIR, CHATLOG_PATH.parent, NOTES_DIR, CONTENT_DIR, LOG_DIR, DATA_DIR / "Images", SOUND_DIR / "replies", SOUND_DIR / "reminders"):
+for _d in (DATA_DIR, CHATLOG_PATH.parent, NOTES_DIR, LOG_DIR, SOUND_DIR / "replies", SOUND_DIR / "reminders"):
     _d.mkdir(parents=True, exist_ok=True)
+
+
+def move_old_files() -> list:
+    r"""Pictures and documents of older versions (Data/Images, Data/Content) move to Pictures\Jarvis and Documents\Jarvis, once."""
+    moved = []
+    for old, new in ((DATA_DIR / "Images", PICTURES_DIR), (DATA_DIR / "Content", CONTENT_DIR)):
+        try:
+            if not old.is_dir():
+                continue
+            files = [f for f in old.iterdir() if f.is_file() and not f.name.startswith(".")]
+            if not files:
+                continue
+            new.mkdir(parents=True, exist_ok=True)
+            for f in files:
+                dst = new / f.name
+                if not dst.exists():
+                    shutil.move(str(f), str(dst))
+                    moved.append(dst.name)
+            if not any(old.iterdir()):
+                old.rmdir()
+        except Exception:
+            pass
+    return moved
 
 DEFAULTS = {
     "Username": "Sir",
@@ -154,7 +244,8 @@ DEFAULTS = {
     "LocalKeepAliveMin": "10",      # minutes a model stays in memory after its last use (0 = never unload)
     "UseOllama": "On",
     "OllamaFastModel": "qwen2.5:0.5b",   # the Ollama model that reads commands when Jarvis' own engine is blocked by Windows
-    "LocalTryOtherBuilds": "On",    # Windows blocked the engine: look for a recent build it accepts              # use Ollama too when it is already running on this PC (nothing to set up)
+    "LocalTryOtherBuilds": "On",
+    "CommandReader": "auto",        # which local model reads commands: auto (Balanced 1.5B when installed and the PC has 6 GB+) | quick | balanced    # Windows blocked the engine: look for a recent build it accepts              # use Ollama too when it is already running on this PC (nothing to set up)
     "MicEnabled": "On",
     "MicDevice": "",
     "STTEngine": "google",          # google | whisper

@@ -511,6 +511,22 @@ class DownloadComponent(Component):
 
 
 @dataclass
+class FilesComponent(Component):
+    """A few small files fetched together (e.g. the three wake word models). files = [(url, name), ...]"""
+    files: list = field(default_factory=list)
+
+    def installed(self) -> bool:
+        return super().installed() and all((self.dir() / n).is_file() for _, n in self.files)
+
+    def install(self, progress, cancel):
+        total = len(self.files) or 1
+        for i, (url, name) in enumerate(self.files):
+            sub = lambda f, t, i=i: progress((i + f) / total, t)           # noqa: E731
+            download(url, self.dir() / name, sub, cancel, label=f"{self.title} ({i + 1}/{total})")
+        record(self.id, self.meta.get("version", "1"), dir_size(self.dir()))
+
+
+@dataclass
 class PipComponent(Component):
     """A Python package for runs from source: installed into Components\\py with pip (not possible inside the packaged .exe)."""
     package: str = ""

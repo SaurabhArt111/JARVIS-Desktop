@@ -1,7 +1,53 @@
-# JARVIS / NULL - Voice & Text Desktop Assistant (v5.1)
+# JARVIS / NULL - Voice & Text Desktop Assistant (v5.3)
 
 Calm light/dark interface, a Siri-style **Dynamic Island**, voice + text control, multi-display window management,
 cloud **and local** AI with automatic fallback. Windows 10/11 is the primary target.
+
+## What's new in v5.3 (one-file .exe that builds, JARVIS instead of Python)
+
+* **The one-file build works - with auto-py-to-exe too.** `Isolated subprocess crashed while importing package 'openwakeword'`
+  (exit code 3221225477) came from the openwakeword package: PyInstaller imports every package in a helper process, and openwakeword drags in
+  scikit-learn + SciPy, whose DLLs clash with ONNX Runtime there. Jarvis no longer uses that package at all - `Backend/voice/OnnxWake.py`
+  runs the same three openWakeWord models with ONNX Runtime directly (scores identical to openwakeword 0.5.1), and the build leaves
+  openwakeword / scikit-learn / SciPy out (about 150 MB smaller). The models (about 4 MB) download when you switch on **Offline wake word**
+  on the Local AI page. You can `pip uninstall openwakeword scikit-learn scipy` if nothing else of yours needs them.
+* **Two ways to build `dist\JARVIS.exe`:**
+  * `build_exe.bat` - runs PyInstaller with `JARVIS.spec` (one file, no console, icon, version info, resources). Recommended.
+  * `build_with_auto_py_to_exe.bat` - writes `auto-py-to-exe.json` with this folder's paths (`tools\autopytoexe_config.py`) and opens
+    auto-py-to-exe with every option already filled in; just press **Convert .py to .exe**. (Or in auto-py-to-exe: Settings > Configuration >
+    Import Config From JSON File.) If you set it up by hand: One File, Window Based, icon `Frontend\Graphics\Jarvis.ico`, add the folders
+    `Frontend\Icons`, `Frontend\Graphics`, `Frontend\Voice`; Advanced: `--name JARVIS`, `--paths tools\pyi_preload`,
+    `--exclude-module openwakeword` (and `sklearn`, `scipy`), `--version-file version_info.txt`.
+* **"Python" in Task Manager.** Run from source, Windows names the process after the program that runs it - `pythonw.exe`, described as
+  "Python" (and a virtual environment shows two: its small launcher plus the real interpreter). Only the built `JARVIS.exe` can carry its own
+  name and icon there. Inside Jarvis, its own window is now listed as **JARVIS** with the Jarvis icon (Displays page, window cards) instead
+  of "Pythonw".
+* The built .exe is not code-signed, so Windows Smart App Control / SmartScreen may still warn about it the first time.
+
+## What's new in v5.2 (understand, then act · your folders · better search)
+
+* **Understand, then act.** The small command reader proposes actions; before anything runs, every proposal is checked against your own
+  words (`Backend/ai/Understand.py`): the time comes from what you said (never from Jarvis' previous answer), the reminder / task / note text is
+  your words minus the command and the time, repeats ("every day", "on weekdays", "every Monday") are recognised, and if something essential
+  is missing Jarvis asks once ("What should I remind you about?") and then finishes the same request. The two real failures -
+  "set reminder for 2:00 p.m. to continue on Jarvis Android and dxc control" and "reminder for 2:20 continue on Jarvis Android setup" - are now
+  tests. The confirmation repeats what was understood ("Reminder set for 2:20 PM today: continue on Jarvis Android setup.").
+* **A more capable reader.** It no longer sees Jarvis' own answers (it copied from them), sees earlier requests only when you say "it" /
+  "that", and gets the most similar examples from a bank of ~40 worked examples with every request. *Command reader* (Local AI page):
+  Automatic uses the Balanced 1.5B model when installed and the PC has 6 GB+, Quick otherwise. (Fine-tuning a model needs a graphics card and a
+  training set; the checks above fix this class of mistakes for any model.)
+* **Your folders.** Pictures Jarvis creates go to **Pictures\Jarvis**, everything it writes for you to **Documents\Jarvis** (both follow
+  OneDrive / moved folders); chats, notes, reminders, speech and logs stay in %LOCALAPPDATA%\Jarvis\Data. Settings moved from a visible `.env`
+  to the hidden **JarvisData\config.env** (moved automatically; API keys inside are still sealed with Windows DPAPI). Older pictures and
+  documents are moved once. Settings > Safety & data has buttons for each folder.
+* **JARVIS in Windows.** The packaged app (build_exe.bat) now carries a version resource, so Task Manager, file properties and Windows prompts
+  show "JARVIS" with its icon; windows are titled JARVIS. (Run from source, Task Manager shows "Python" - and two of them, because a virtual
+  environment's pythonw.exe starts the real Python as a child. Use JARVIS.exe for the proper name.)
+* **Web search.** Searches, then reads the top pages in parallel (plus the Wikipedia summary for "who / what is" questions), keeps only the
+  passages that answer the question, and the answer starts with the direct answer, says how recent time-sensitive facts are, and admits when
+  the sources don't say. Sources are listed under the answer in the chat (not spoken).
+* **Formatting.** Typed questions get tidy answers - **bold** key facts, bullet lists, numbered steps, `code` - rendered in the chat and the
+  island; spoken answers stay plain sentences.
 
 ## What's new in v5.1 (Windows-blocked engine, PIN-guarded radios, island modules, new sidebar)
 
@@ -358,7 +404,7 @@ protected (see *System protection* above). Resetting an orb / island option only
 
 ## Troubleshooting
 If Jarvis ever closes by itself, send `%LOCALAPPDATA%\\Jarvis\\Data\\Logs\\crash.log` and `jarvis.log` - they name the exact cause.
-Logs: `%LOCALAPPDATA%\\Jarvis\\Data\\Logs\\jarvis.log`; native crashes: `...\\Data\\Logs\\crash.log`. PyAudio on Windows: `pip install pipwin && pipwin install pyaudio`.
+Logs: `%LOCALAPPDATA%\\Jarvis\\Data\\Logs\\jarvis.log` (settings: the hidden `%LOCALAPPDATA%\\Jarvis\\JarvisData\\config.env`); native crashes: `...\\Data\\Logs\\crash.log`. PyAudio on Windows: `pip install pipwin && pipwin install pyaudio`.
 
 ## Optional packages
 * `winrt-*` (in requirements.txt): richer "now playing" (cover art, position, seek, real prev / next). Without them the title comes from window titles.

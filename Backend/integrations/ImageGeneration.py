@@ -32,9 +32,9 @@ from urllib.parse import quote
 import requests
 
 from Backend.core import Config
-from Backend.core.Config import DATA_DIR, log
+from Backend.core.Config import DATA_DIR, PICTURES_DIR, log
 
-IMAGE_FOLDER = DATA_DIR / "Images"
+IMAGE_FOLDER = PICTURES_DIR                      # Pictures\Jarvis
 IMAGE_FOLDER.mkdir(parents=True, exist_ok=True)
 
 LADDER = {

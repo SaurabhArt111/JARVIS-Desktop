@@ -148,32 +148,30 @@ class OpenWakeWord:
         return "hey_jarvis"
 
     def start(self) -> bool:
+        """Runs openWakeWord's models with ONNX Runtime directly (Backend/voice/OnnxWake.py) - the openwakeword package itself is not needed."""
         try:
             import numpy as np
             self._np = np
-            from openwakeword.model import Model
+            from Backend.voice import OnnxWake
+            from Backend.addons import Components as C
         except Exception as e:
-            _once("oww-missing", "OpenWakeWord not installed (%s) - pip install openwakeword", e)
+            _once("oww-missing", "Offline wake word unavailable (%s)", e)
             return False
-        name = self._model_name()
+        comp = C.manager.get("wake:hey-jarvis")
+        found = OnnxWake.find_models(comp.dir() if comp is not None else None)
+        if not found:
+            _once("oww-models", "Offline wake word: its models are not downloaded yet - switch on 'Offline wake word' on the Local AI page")
+            return False
+        own = self._model_name()
+        models = {"jarvis": own} if own != "hey_jarvis" and own.endswith(".onnx") else {"hey_jarvis": found["hey_jarvis"]}
         self.threshold = self.THRESHOLDS.get(Config.get("WakeSensitivity", "medium").lower(), 0.5)
-        for attempt in (1, 2):
-            try:
-                self.m = Model(wakeword_models=[name], inference_framework="onnx")
-                _once("oww-ready", "wake word: OpenWakeWord ready (%s, threshold %.2f)", name, self.threshold)
-                return True
-            except Exception as e:
-                if attempt == 1 and name == "hey_jarvis":
-                    try:                                  # first run: fetch the (small) pre-trained models once
-                        import openwakeword.utils as owu
-                        log.info("OpenWakeWord: downloading its models (one time) ...")
-                        owu.download_models(["hey_jarvis"])
-                        continue
-                    except Exception as e2:
-                        log.info("OpenWakeWord model download failed: %s", e2)
-                _once("oww-fail", "OpenWakeWord could not start (%s) - using speech wake word", e)
-                return False
-        return False
+        try:
+            self.m = OnnxWake.OnnxWakeWord(found["mel"], found["emb"], models)
+            _once("oww-ready", "wake word: offline model ready (%s, threshold %.2f)", ", ".join(models), self.threshold)
+            return True
+        except Exception as e:
+            _once("oww-fail", "Offline wake word could not start (%s) - using speech wake word", e)
+            return False
 
     def process(self, frame) -> bool:
         np = self._np
@@ -215,5 +213,5 @@ def make_engine():
         if o.start():
             return o, "openwakeword"
     if pref not in ("off", "speech"):
-        _once("speech-wake", "wake word: using speech recognition (sends short clips to Google). For an offline, low-power wake word: pip install openwakeword")
+        _once("speech-wake", "wake word: using speech recognition (sends short clips to Google). For an offline, low-power wake word switch on 'Offline wake word' on the Local AI page (a 4 MB download)")
     return None, "off" if pref == "off" else "speech"

@@ -202,6 +202,8 @@ _proc_cache = {}
 
 
 def _proc(pid):
+    if pid == os.getpid():                 # Jarvis itself: started from source it is "pythonw.exe" - show it under its own name
+        return "JARVIS.exe"
     hit = _proc_cache.get(pid)
     if hit and time.time() - hit[0] < 8.0:
         return hit[1]

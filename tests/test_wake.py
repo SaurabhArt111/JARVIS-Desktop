@@ -11,7 +11,7 @@ from Backend.voice import Wake
 
 
 class FakeModel:
-    def __init__(self, **kw):
+    def __init__(self, *a, **kw):
         self.kw, self.calls, self.score = kw, [], 0.0
 
     def predict(self, audio):
@@ -23,14 +23,15 @@ class FakeModel:
         pass
 
 
+def fake_models(monkeypatch):
+    from Backend.voice import OnnxWake
+    monkeypatch.setattr(OnnxWake, "find_models", lambda d=None: {"mel": "m.onnx", "emb": "e.onnx", "hey_jarvis": "h.onnx"})
+    monkeypatch.setattr(OnnxWake, "OnnxWakeWord", FakeModel)
+
+
 @pytest.fixture()
 def oww(monkeypatch):
-    mod = types.ModuleType("openwakeword")
-    sub = types.ModuleType("openwakeword.model")
-    sub.Model = FakeModel
-    mod.model = sub
-    monkeypatch.setitem(sys.modules, "openwakeword", mod)
-    monkeypatch.setitem(sys.modules, "openwakeword.model", sub)
+    fake_models(monkeypatch)
     Config.save({"WakeEngine": "auto", "WakeSensitivity": "medium", "PORCUPINE_ACCESS_KEY": ""})
     e = Wake.OpenWakeWord()
     assert e.start()
@@ -57,8 +58,7 @@ def test_a_hit_fires_once_per_phrase_and_respects_the_threshold(oww):
 
 @pytest.mark.parametrize("level,thr", [("low", 0.70), ("medium", 0.50), ("high", 0.35)])
 def test_sensitivity_setting(monkeypatch, level, thr):
-    mod = types.ModuleType("openwakeword"); sub = types.ModuleType("openwakeword.model"); sub.Model = FakeModel; mod.model = sub
-    monkeypatch.setitem(sys.modules, "openwakeword", mod); monkeypatch.setitem(sys.modules, "openwakeword.model", sub)
+    fake_models(monkeypatch)
     Config.save({"WakeSensitivity": level})
     e = Wake.OpenWakeWord()
     assert e.start() and e.threshold == thr
@@ -75,8 +75,9 @@ def test_engine_choice_prefers_porcupine_then_openwakeword_then_speech(monkeypat
     Config.save({"WakeEngine": "auto"})
 
 
-def test_without_the_package_it_falls_back_quietly(monkeypatch):
-    monkeypatch.setitem(sys.modules, "openwakeword", None)           # import fails
+def test_without_the_model_files_it_falls_back_quietly(monkeypatch):
+    from Backend.voice import OnnxWake
+    monkeypatch.setattr(OnnxWake, "find_models", lambda d=None: {})   # "Offline wake word" not downloaded yet
     Config.save({"WakeEngine": "auto", "PORCUPINE_ACCESS_KEY": ""})
     assert Wake.make_engine() == (None, "speech")
 
@@ -95,3 +96,59 @@ def test_porcupine_chosen_but_not_installed_falls_back_to_the_free_engine_and_sa
         assert len(msgs) == 1 and "pip install pvporcupine" in msgs[0]
     finally:
         Config.save({"WakeEngine": "auto", "PORCUPINE_ACCESS_KEY": ""})
+
+
+# ------------------------------------------------------------------------------------------------ OnnxWake (no openwakeword package)
+class _Inp:
+    def __init__(self, name, shape):
+        self.name, self.shape = name, shape
+
+
+class _Session:
+    """Stands in for onnxruntime.InferenceSession with the real models' shapes."""
+    def __init__(self, path, **kw):
+        self.path, self.seen = str(path), []
+
+    def get_inputs(self):
+        return [_Inp("x", [1, 16, 96])]
+
+    def run(self, _, feeds):
+        x = next(iter(feeds.values()))
+        self.seen.append(x.shape)
+        if "mel" in self.path:                                       # (1, n) audio -> (1, 1, frames, 32)
+            return [np.zeros((1, 1, (x.shape[1] - 400) // 160 + 1, 32), dtype=np.float32)]
+        if "emb" in self.path:                                       # (b, 76, 32, 1) -> (b, 1, 1, 96)
+            assert x.shape[1:] == (76, 32, 1)
+            return [np.ones((x.shape[0], 1, 1, 96), dtype=np.float32)]
+        assert x.shape == (1, 16, 96)
+        return [np.array([[0.8]], dtype=np.float32)]
+
+
+@pytest.fixture()
+def fake_ort(monkeypatch):
+    ort = types.ModuleType("onnxruntime")
+    ort.SessionOptions = lambda: types.SimpleNamespace()
+    ort.InferenceSession = _Session
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort)
+    return ort
+
+
+def test_onnx_wake_streams_80ms_steps_with_a_warm_up(fake_ort):
+    from Backend.voice import OnnxWake
+    w = OnnxWake.OnnxWakeWord("melspectrogram.onnx", "embedding_model.onnx", {"hey_jarvis": "hey_jarvis_v0.1.onnx"}, seed=1)
+    scores = [w.predict(np.zeros(1280, dtype=np.int16))["hey_jarvis"] for _ in range(8)]
+    assert scores[:5] == [0.0] * 5 and scores[5:] == [pytest.approx(0.8)] * 3      # the first steps are warm-up, as in openwakeword
+    assert w.feat.shape[1] == 96 and w.feat.shape[0] <= 120 and w.melbuf.shape[1] == 32
+    with pytest.raises(ValueError):
+        w.predict(np.zeros(512, dtype=np.int16))
+
+
+def test_find_models_needs_all_three_files(tmp_path, monkeypatch):
+    from Backend.voice import OnnxWake
+    import importlib.util
+    monkeypatch.setattr(importlib.util, "find_spec", lambda n: None)
+    for f in OnnxWake.FILES[:2]:
+        (tmp_path / f).write_bytes(b"x")
+    assert OnnxWake.find_models(tmp_path) == {}
+    (tmp_path / OnnxWake.FILES[2]).write_bytes(b"x")
+    assert OnnxWake.find_models(tmp_path)["hey_jarvis"] == tmp_path / OnnxWake.FILES[2]

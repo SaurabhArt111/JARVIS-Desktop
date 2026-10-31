@@ -13,6 +13,8 @@ ENV/
 build/
 dist/
 *.spec
+!JARVIS.spec
+auto-py-to-exe.json
 *.exe
 warn-*.txt
 xref-*.html

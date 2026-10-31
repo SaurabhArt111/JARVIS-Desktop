@@ -10,6 +10,7 @@ after a period of inactivity (see island.py) - the panel itself only reports act
 Design after the supplied reference, improved: timestamps sit under the text instead of overlapping it, a typing indicator shows
 what Jarvis is doing right now ("Opening Chrome…"), and rich answers (weather, music, calendar, ...) appear inline as cards.
 """
+import html
 import datetime as dt
 import math
 
@@ -42,16 +43,19 @@ class MiniBubble(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(14, 9, 14, 7) if not card else v.setContentsMargins(10, 8, 10, 6)
         v.setSpacing(4)
-        self.label = QLabel(text)
+        from Frontend.GUI.markdown import plain, to_html
+        self.label = QLabel(to_html(text, pal) if not user else html.escape(text).replace("\n", "<br>"))
+        self.label.setTextFormat(Qt.RichText)
+        self.label.setOpenExternalLinks(True)
         self.label.setWordWrap(True)
-        self.label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.label.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
         self.label.setFont(theme.font(11))
         self.label.setStyleSheet(f"color: {'#FFFFFF' if user else pal['text']}; background: transparent;")
         self.label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         if text:
             # grow toward the maximum width before wrapping (a QLabel on its own wraps far too early)
             avail = max(60, max_w - 28)
-            br = QFontMetrics(self.label.font()).boundingRect(0, 0, avail, 100000, int(Qt.TextWordWrap), text)
+            br = QFontMetrics(self.label.font()).boundingRect(0, 0, avail, 100000, int(Qt.TextWordWrap), plain(text) + ("  " if not user else ""))
             self.label.setFixedWidth(min(avail, br.width() + 8))
             v.addWidget(self.label)
         self.card_widget = None

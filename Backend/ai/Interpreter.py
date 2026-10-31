@@ -143,14 +143,84 @@ def available() -> bool:
     return _builtin_ok() or _ollama() is not None
 
 
-def _context(recent) -> str:
-    """The last exchange or two, so 'move it to the left' or 'reschedule that' can be understood."""
+_REFERS = re.compile(r"\b(?:it|that|this|them|those|these|again|same|there|one|him|her|instead|too|also|another)\b", re.I)
+
+
+def _context(recent, text="") -> str:
+    """Earlier requests - only when this one refers back ("move it to the left", "reschedule that"). Jarvis' own answers are left out:
+    a small model copies from them (a reminder once got the time of the previous answer instead of the one the user said)."""
+    if not _REFERS.search(text or ""):
+        return ""
     lines = []
     for m in (recent or [])[-4:]:
         c = re.sub(r"\s+", " ", str(m.get("content", "")))[:160]
-        if c and m.get("role") in ("user", "assistant"):
-            lines.append(f"{'user' if m['role'] == 'user' else 'jarvis'}: {c}")
-    return ("Earlier:\n" + "\n".join(lines) + "\n\n") if lines else ""
+        if c and m.get("role") == "user":
+            lines.append(f"earlier request: {c}")
+    return ("\n".join(lines[-2:]) + "\n\n") if lines else ""
+
+
+# A larger bank of worked examples: the most similar ones are shown with each request (after the cached instructions), which helps a small
+# model far more than a longer prompt.
+BANK = [
+    ("set reminder for 2:00 p.m. to continue on Jarvis Android and dxc control", {"kind": "command", "calls": [{"tool": "reminder", "args": {"action": "add", "text": "continue on Jarvis Android and dxc control", "when": "2:00 pm"}}]}),
+    ("reminder for 2:20 continue on the website setup", {"kind": "command", "calls": [{"tool": "reminder", "args": {"action": "add", "text": "continue on the website setup", "when": "2:20"}}]}),
+    ("remind me tomorrow at 7 am to go for a run", {"kind": "command", "calls": [{"tool": "reminder", "args": {"action": "add", "text": "go for a run", "when": "tomorrow 7 am"}}]}),
+    ("remind me in 20 minutes to check the oven", {"kind": "command", "calls": [{"tool": "reminder", "args": {"action": "add", "text": "check the oven", "when": "in 20 minutes"}}]}),
+    ("remind me every day at 9 to drink water", {"kind": "command", "calls": [{"tool": "reminder", "args": {"action": "add", "text": "drink water", "when": "9 am", "repeat": "daily"}}]}),
+    ("do i have any reminders today", {"kind": "command", "calls": [{"tool": "reminder", "args": {"action": "list", "day": "today"}}]}),
+    ("add call the bank to my tasks for friday", {"kind": "command", "calls": [{"tool": "task", "args": {"action": "add", "title": "call the bank", "due": "friday"}}]}),
+    ("i finished the report task", {"kind": "command", "calls": [{"tool": "task", "args": {"action": "done", "query": "report"}}]}),
+    ("what's on my to do list", {"kind": "command", "calls": [{"tool": "task", "args": {"action": "list", "filter": "open"}}]}),
+    ("make a note that the wifi password is tiger123", {"kind": "command", "calls": [{"tool": "note", "args": {"action": "add", "text": "the wifi password is tiger123"}}]}),
+    ("what's in my notes about the trip", {"kind": "command", "calls": [{"tool": "note", "args": {"action": "list", "query": "trip"}}]}),
+    ("start a 25 minute timer for focus", {"kind": "command", "calls": [{"tool": "timer", "args": {"action": "start", "duration": "25 minutes", "label": "focus"}}]}),
+    ("what's on my schedule tomorrow", {"kind": "command", "calls": [{"tool": "agenda", "args": {"day": "tomorrow"}}]}),
+    ("open youtube in brave", {"kind": "command", "calls": [{"tool": "open", "args": {"target": "youtube", "in_app": "brave"}}]}),
+    ("close note pad", {"kind": "command", "calls": [{"tool": "close", "args": {"app": "notepad"}}]}),
+    ("play lo-fi beats on youtube", {"kind": "command", "calls": [{"tool": "play", "args": {"query": "lo-fi beats", "where": "youtube"}}]}),
+    ("next song", {"kind": "command", "calls": [{"tool": "media", "args": {"action": "next"}}]}),
+    ("snap chrome to the left", {"kind": "command", "calls": [{"tool": "window", "args": {"action": "snap", "app": "chrome", "position": "left"}}]}),
+    ("move spotify to my second screen", {"kind": "command", "calls": [{"tool": "window", "args": {"action": "move_display", "app": "spotify", "display": "2"}}]}),
+    ("turn the volume down a bit", {"kind": "command", "calls": [{"tool": "system", "args": {"action": "volume_down"}}]}),
+    ("set brightness to 70 percent", {"kind": "command", "calls": [{"tool": "system", "args": {"action": "brightness_set", "value": "70"}}]}),
+    ("take a screenshot of my second display", {"kind": "command", "calls": [{"tool": "system", "args": {"action": "screenshot", "value": "display 2"}}]}),
+    ("how much battery do i have", {"kind": "command", "calls": [{"tool": "system", "args": {"action": "battery"}}]}),
+    ("turn on bluetooth", {"kind": "command", "calls": [{"tool": "radio", "args": {"action": "on", "radio": "bluetooth"}}]}),
+    ("is my wifi on", {"kind": "command", "calls": [{"tool": "radio", "args": {"action": "status", "radio": "wifi"}}]}),
+    ("send hi to rahul on whatsapp", {"kind": "command", "calls": [{"tool": "message", "args": {"app": "whatsapp", "to": "rahul", "text": "hi"}}]}),
+    ("what is 18 percent of 2450", {"kind": "command", "calls": [{"tool": "calculate", "args": {"expression": "18% of 2450"}}]}),
+    ("make a picture of a fox in a snowy forest", {"kind": "command", "calls": [{"tool": "image", "args": {"prompt": "a fox in a snowy forest"}}]}),
+    ("weather in mumbai", {"kind": "command", "calls": [{"tool": "weather", "args": {"city": "mumbai"}}]}),
+    ("latest news about the indian cricket team", {"kind": "search", "calls": [{"tool": "web_search", "args": {"query": "indian cricket team latest news"}}]}),
+    ("what's the price of bitcoin right now", {"kind": "search", "calls": [{"tool": "web_search", "args": {"query": "bitcoin price today"}}]}),
+    ("who is the ceo of openai", {"kind": "search", "calls": [{"tool": "web_search", "args": {"query": "OpenAI CEO"}}]}),
+    ("explain how a transformer model works", {"kind": "chat", "calls": []}),
+    ("i'm feeling a bit tired today", {"kind": "chat", "calls": []}),
+    ("tell me a joke", {"kind": "chat", "calls": []}),
+    ("write an email to my manager asking for leave and save it", {"kind": "complex", "calls": []}),
+    ("plan my study schedule for the week", {"kind": "complex", "calls": []}),
+]
+_STOPW = {"a", "an", "the", "to", "for", "my", "me", "on", "in", "at", "of", "and", "is", "it", "i", "please", "can", "you", "what", "s"}
+
+
+def similar_examples(text: str, k: int = 4) -> list:
+    """The k bank examples that share the most (meaningful) words with the request."""
+    w = {x for x in re.findall(r"[a-z]+", text.lower()) if x not in _STOPW}
+    scored = []
+    for u, a in BANK:
+        uw = {x for x in re.findall(r"[a-z]+", u) if x not in _STOPW}
+        s = len(w & uw) + (1.5 if a["calls"] and a["calls"][0]["tool"] in w else 0)
+        if s > 0:
+            scored.append((s, u, a))
+    scored.sort(key=lambda x: -x[0])
+    return [(u, a) for _, u, a in scored[:k]]
+
+
+def _request(text, recent) -> str:
+    ex = similar_examples(text)
+    shots = ("Similar requests:\n" + "\n".join(f"user: {u}\nanswer: {json.dumps(a, separators=(',', ':'))}" for u, a in ex) + "\n\n") if ex else ""
+    return shots + _context(recent, text) + "Now this one. Copy the times and the words of the request exactly; do not shorten what to remind or note.\n" \
+        + "user: " + text.strip() + "\nanswer:"
 
 
 def _clean_args(tool: str, args) -> dict:
@@ -208,7 +278,7 @@ def read(text: str, recent=None, timeout: float = 25) -> Intent:
     """Ask the Quick model what `text` means. Raises LocalLLM.LocalError (engine / model trouble) or ValueError (unreadable answer)."""
     from Backend.ai import LocalLLM
     prompt, sch = _prompt()
-    msgs = [{"role": "system", "content": prompt}, {"role": "user", "content": _context(recent) + "user: " + text.strip() + "\nanswer:"}]
+    msgs = [{"role": "system", "content": prompt}, {"role": "user", "content": _request(text, recent)}]
     if not _builtin_ok():
         p = _ollama()
         if p is None:

@@ -62,7 +62,7 @@ def test_instructions_never_change_so_the_engine_can_cache_them():
     assert Interpreter.system_prompt() == Interpreter.system_prompt()
     s = Interpreter.schema()
     assert set(s["properties"]["calls"]["items"]["properties"]["tool"]["enum"]) == set(Tools.HANDLERS)
-    for _, example in Interpreter.EXAMPLES:                                                          # every example is valid for the parser
+    for _, example in Interpreter.EXAMPLES + Interpreter.BANK:                                       # every example is valid for the parser
         Interpreter.parse(json.dumps(example))
 
 

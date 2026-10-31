@@ -152,6 +152,7 @@ def _compose(final: str, outs, called_any: bool) -> Result:
             sources += o.result.extra.get("sources", [])
     if sources:
         extra["sources"] = sources[:4]
+        extra["display_text"] = final.rstrip() + "\n\nSources: " + "  ·  ".join(f"[{t[:60]}]({u})" for t, u in sources[:4] if u)
 
     # Several websites in one request: the first keeps the countdown card, the others open straight away.
     browse_cards = [o.result.card for o in outs if o.result and (o.result.card or {}).get("type") == "browse"]

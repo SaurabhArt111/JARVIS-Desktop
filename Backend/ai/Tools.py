@@ -193,7 +193,7 @@ def t_reminder(args, ctx) -> Outcome:
         rep_txt = f", repeating {Sch.REPEAT_NAMES[rep].lower()}" if rep else ""
         ctx.dialog.note_action(f"set reminder '{text}' for {TP.nice(when, now)}{rep_txt}") if hasattr(ctx, "dialog") else None
         return Outcome(True, f"Reminder saved (id={item['id']}): {text}, {TP.nice(when, now)}{rep_txt}.",
-                       Result(f"Reminder set for {TP.nice(when, now)}{rep_txt}.", icon="bell", card=_rem_card([item], "Reminder set", now)))
+                       Result(f"Reminder set for {TP.nice(when, now)}{rep_txt}: {text}.", icon="bell", card=_rem_card([item], "Reminder set", now)))
     if act in ("update", "reschedule", "edit", "move", "snooze"):
         r, why = _find_reminder(args, sched)
         if not r:
@@ -571,17 +571,19 @@ def t_search_in_browser(args, ctx) -> Outcome:
 
 
 def t_web_search(args, ctx) -> Outcome:
-    from Backend.ai.RealtimeSearchEngine import web_search
+    from Backend.ai.RealtimeSearchEngine import research
     q = _a(args, "query")
     if not q:
         return _fail("What should I look up?")
-    rs = web_search(q, 5)
-    if not rs:
+    r = research(q)
+    if not r["passages"]:
         return Outcome(True, "The web search returned nothing (offline or blocked). Answer from your own knowledge and say it may be out of date.",
                        Result("I couldn't reach the web search.", icon="globe", kind="info"), True)
-    txt = "\n".join(f"- {t}: {s}" for t, s, _ in rs)
-    return Outcome(True, "Web results (use them to answer; do not read out URLs):\n" + txt,
-                   Result("Searched the web.", icon="globe", kind="info", extra={"sources": [(t, l) for t, _, l in rs[:4] if l]}), True)
+    today = dt.date.today().strftime("%A %d %B %Y")
+    txt = "\n\n".join(f"[{n}] {title}\n{text[:700]}" for n, title, _url, text in r["passages"])
+    return Outcome(True, f"Web research for “{q}” (today is {today}). Answer from these passages; prefer the most recent facts; do not read out "
+                         f"links or the [numbers]:\n\n{txt}",
+                   Result("Searched the web.", icon="globe", kind="info", extra={"sources": r["sources"]}), True)
 
 
 def t_weather(args, ctx) -> Outcome:

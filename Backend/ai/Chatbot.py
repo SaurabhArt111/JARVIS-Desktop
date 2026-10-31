@@ -100,7 +100,9 @@ def system_prompt(world: str = "") -> str:
         "- Short by default: one to three sentences. Go longer only when asked for detail or when it truly needs it.\n"
         "- React to what they said (a little empathy or humour when it fits), then answer. Ask a short follow-up question when it helps the conversation.\n"
         "- If you were interrupted, don't repeat yourself - respond to what they just said.\n"
-        "- Plain text only: no markdown, lists, emojis or links. Say 'Sir' only now and then.\n"
+        "- Spoken replies: plain sentences only. Typed requests (see the note below) may use light Markdown when it truly helps reading: "
+        "**bold** for the key fact, '- ' bullets or '1.' steps for lists and instructions, `code` for commands. Never tables, emojis or headings bigger than ###. "
+        "Say 'Sir' only now and then.\n"
         "- Reply in English even if the input is in another language.\n"
         "- You are the talking part of the assistant. Other parts (not you) run the commands; you only talk.\n"
         "- Never claim to have done something. You did not open, launch, play, close, mute, add, save, move or schedule anything in this reply - \n"
@@ -119,8 +121,11 @@ _clean_re = re.compile(r"</?s>|<br\s*/?>")
 
 
 def clean(text: str) -> str:
+    """Tidy an AI answer. Light Markdown (bold, lists, steps, code) is KEPT - the chat shows it formatted and the voice leaves the symbols out."""
     text = _clean_re.sub("", text or "")
-    text = text.replace("**", "").replace("*", "")
+    text = re.sub(r"(?m)^\s*\*\s+", "- ", text)                      # "* item" -> "- item"
+    text = re.sub(r"(?m)^#{4,}\s*", "### ", text)
+    text = re.sub(r"(?m)^\|.*\|\s*$\n?", lambda m: m.group(0) if m.group(0).count("|") > 2 else m.group(0), text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
@@ -171,7 +176,8 @@ def agent_prompt(world: str = "") -> str:
         "- Messages (WhatsApp/Telegram) and calls only when the user clearly asked, with the contact and the text.\n"
         "- No medical, legal or financial advice beyond general information. Your creator is Saurabh Surendrakumar Maurya (mention only if asked).\n\n"
         "STYLE\n"
-        "- Replies may be read aloud: 1-3 short, natural sentences, plain text, no markdown, no emojis, no URLs or ids. Reply in English. Say 'Sir' only occasionally.\n"
+        "- Spoken requests: 1-3 short, natural sentences, plain text. Typed requests: still short, but light Markdown is fine when it helps (**bold** key "
+        "fact, '- ' bullets, '1.' steps, `code`). Never emojis, tables, URLs or ids. Reply in English. Say 'Sir' only occasionally.\n"
         "- After tools run, confirm in your own words what happened (and answer any questions), without repeating raw tool output.\n\n"
         + (world or "")
     )

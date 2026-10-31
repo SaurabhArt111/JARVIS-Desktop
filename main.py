@@ -317,7 +317,10 @@ def main():
         except Exception:
             pass
     app = QApplication(sys.argv)
-    app.setApplicationName("Jarvis")
+    app.setApplicationName("JARVIS")
+    app.setApplicationDisplayName("JARVIS")
+    app.setOrganizationName("Jarvis")
+    threading.Thread(target=lambda: log.info("moved older files: %s", Config.move_old_files() or "none"), daemon=True, name="move-files").start()
     if _already_running():
         return 0
     server = QLocalServer()

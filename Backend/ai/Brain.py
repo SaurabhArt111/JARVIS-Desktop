@@ -15,7 +15,7 @@ The very last resort (no AI at all) is the offline phrase parser in Backend/ai/S
 """
 import time
 
-from Backend.ai import Agent, Chatbot, Interpreter, LLM, Tools
+from Backend.ai import Agent, Chatbot, Interpreter, LLM, Tools, Understand
 from Backend.core import Context
 from Backend.core.Config import log
 from Backend.core.Result import Result
@@ -54,8 +54,15 @@ def agent(text, ctx, on_step=None, world=""):
 
 
 def _act(text, intent, ctx, on_step, world) -> Result:
-    outs = []
+    # understand first: every proposed action is checked against the request's own words (times, the reminder / task / note text)
+    calls = []
     for tool, args in intent.calls:
+        args, question = Understand.ground(tool, args, text)
+        if question:
+            return _ask(text, question, intent, ctx, on_step, world)
+        calls.append((tool, args))
+    outs = []
+    for tool, args in calls:
         if on_step:
             try:
                 on_step(Agent._label(tool, args), tool)
@@ -70,8 +77,22 @@ def _act(text, intent, ctx, on_step, world) -> Result:
     else:
         reply = _confirm(outs)
     res = Agent._compose(reply, [o for _, o in outs], True)
+    if needs_words:
+        res.kind = "chat"
     if reply.rstrip().endswith("?"):
         res.extra["expect_reply"] = True
+    return res
+
+
+def _ask(text, question, intent, ctx, on_step, world) -> Result:
+    """Something essential is missing: ask, and finish the same request with the answer (instead of guessing)."""
+    dlg = getattr(ctx, "dialog", None)
+    if dlg is not None:
+        def answer(raw, c):
+            return _act(f"{text} {raw}", intent, c, on_step, world)
+        dlg.ask(answer, label="detail", ttl=90)
+    res = Result(question, icon="help-circle", kind="chat")
+    res.extra["expect_reply"] = True
     return res
 
 
@@ -89,9 +110,12 @@ def _confirm(outs) -> str:
 
 def _answer_from(text, outs, world) -> str:
     """Search results -> a short spoken answer (cloud when online, else local)."""
-    material = "\n".join(o.text for o in outs)[:3500]
-    msgs = [{"role": "system", "content": Chatbot.system_prompt(world) + "\nAnswer the user's question from these search results. "
-             "Be brief and natural; do not read out links.\n\n" + material},
+    material = "\n\n".join(o.text for o in outs)[:6000]
+    msgs = [{"role": "system", "content": Chatbot.system_prompt(world) + "\n\nANSWER FROM THE WEB RESEARCH BELOW:\n"
+             "- Start with the direct answer in one sentence; add one or two useful details (names, numbers, dates).\n"
+             "- For anything that changes over time say how recent it is (\"as of ...\").\n"
+             "- If the passages disagree or don't answer it, say so plainly - never make facts up.\n"
+             "- Do not mention 'passages', [numbers] or links (the sources are listed under your answer).\n\n" + material},
             {"role": "user", "content": text}]
     try:
         return Chatbot.clean(LLM.chat(msgs, temperature=0.4, max_tokens=350, timeout=25, role="chat"))

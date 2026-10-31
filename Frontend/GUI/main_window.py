@@ -37,7 +37,7 @@ KEYS = [p[0] for p in PAGES]
 GROUPS = [("Assistant", ["home", "chat", "productivity"]), ("Your PC", ["control", "device", "skills"]), ("AI", ["localai"]), ("Personalise", ["customize", "settings"])]
 TILE = {"home": "#0A84FF", "chat": "#30D158", "productivity": "#FF9F0A", "localai": "#BF5AF2", "control": "#64D2FF", "device": "#8E8E93", "skills": "#5E5CE6",
         "customize": "#FF375F", "settings": "#8E8E93"}
-VERSION = "5.1"
+VERSION = "5.3"
 SETTINGS_I = KEYS.index("settings")
 
 
@@ -166,7 +166,7 @@ class MainWindow(QMainWindow):
     def __init__(self, engine):
         super().__init__()
         self.engine = engine
-        self.setWindowTitle("Jarvis HUD")
+        self.setWindowTitle("JARVIS")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
         self._fit_to_screen()
         central = Backdrop(); self.setCentralWidget(central)

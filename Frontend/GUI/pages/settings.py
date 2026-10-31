@@ -18,7 +18,7 @@ from Backend.integrations import Browsers
 from Backend.core import Config, Health
 from Backend.system import DeviceInfo
 from Backend.ai import LLM
-from Backend.core.Config import DATA_DIR, LOG_DIR, log
+from Backend.core.Config import CONTENT_DIR, DATA_DIR, LOG_DIR, PICTURES_DIR, log
 from Frontend.GUI import icons, theme
 from Frontend.GUI.widgets import Card, IconButton, Pill, Spinner, Switch
 
@@ -384,7 +384,7 @@ class SettingsPage(QWidget):
         ir = QHBoxLayout()
         ib = QPushButton("Open pictures folder"); ib.setProperty("kind", "ghost"); ib.setCursor(Qt.PointingHandCursor)
         ib.setToolTip("Open pictures folder\nEvery generated picture is saved here and never overwritten.")
-        ib.clicked.connect(lambda: (DATA_DIR / "Images").mkdir(parents=True, exist_ok=True) or self._open(DATA_DIR / "Images"))
+        ib.clicked.connect(lambda: PICTURES_DIR.mkdir(parents=True, exist_ok=True) or self._open(PICTURES_DIR))
         ir.addWidget(ib); ir.addStretch()
         iw = QWidget(); iw.setLayout(ir); c.body.addSpacing(8); c.body.addWidget(iw)
 
@@ -455,7 +455,9 @@ class SettingsPage(QWidget):
         prot.setWordWrap(True); prot.setFont(theme.font(10)); prot.setProperty("role", "muted")
         c.body.addWidget(prot); c.body.addSpacing(10)
         br = QHBoxLayout()
-        for text, tip, fn in (("Open data folder", "Open data folder\nChats, notes, reports and generated files.", lambda: self._open(DATA_DIR)),
+        for text, tip, fn in (("Open data folder", "Open data folder\nChats, notes, reminders, generated speech and logs.", lambda: self._open(DATA_DIR)),
+                              ("Open documents", "Open documents\nDocuments\\Jarvis - everything Jarvis writes for you.", lambda: CONTENT_DIR.mkdir(parents=True, exist_ok=True) or self._open(CONTENT_DIR)),
+                              ("Open pictures", "Open pictures\nPictures\\Jarvis - pictures Jarvis creates.", lambda: PICTURES_DIR.mkdir(parents=True, exist_ok=True) or self._open(PICTURES_DIR)),
                               ("Open log folder", "Open log folder\njarvis.log has details if something goes wrong.", lambda: self._open(LOG_DIR)),
                               ("Device report", "Device report\nSee your full computer configuration.", self.goDevice.emit),
                               ("Export settings", "Export settings\nSave your settings (without API keys) to a file you can keep or move to another PC.", self._export_settings),

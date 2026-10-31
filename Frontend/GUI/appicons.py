@@ -9,6 +9,7 @@ from PyQt5.QtWidgets import QApplication, QFileIconProvider
 from Frontend.GUI import theme
 
 _provider = None
+_OWN_ICON = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "Frontend", "Graphics", "Jarvis.ico")
 _cache = {}
 _FRIENDLY = {"code": "VS Code", "msedge": "Edge", "chrome": "Chrome", "explorer": "File Explorer", "applicationframehost": "App",
              "windowsterminal": "Terminal", "winword": "Word", "excel": "Excel", "powerpnt": "PowerPoint", "photoshop": "Photoshop",
@@ -34,7 +35,12 @@ def pixmap(exe: str, name: str = "?", size: int = 40) -> QPixmap:
         return _cache[key]
     px = int(size * dpr)
     pm = None
-    if exe and os.path.exists(exe):
+    if os.path.splitext(name or "")[0].upper() == "JARVIS" and os.path.exists(_OWN_ICON):     # Jarvis's own window: its own icon, not Python's
+        from PyQt5.QtGui import QIcon
+        cand = QIcon(_OWN_ICON).pixmap(px, px)
+        if not cand.isNull():
+            pm = cand.scaled(px, px, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    if pm is None and exe and os.path.exists(exe):
         try:
             _provider = _provider or QFileIconProvider()
             ic = _provider.icon(QFileInfo(exe))

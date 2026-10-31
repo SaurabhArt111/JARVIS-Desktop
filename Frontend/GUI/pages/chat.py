@@ -18,11 +18,9 @@ from Frontend.GUI.widgets import IconButton, Spinner
 
 
 def rich(text: str) -> str:
-    t = html.escape(text)
-    t = re.sub(r"```(?:\w+)?\n?(.*?)```", lambda m: f'<pre style="background:{theme.C["bg2"]};padding:8px;font-family:Consolas,monospace;">{m.group(1)}</pre>', t, flags=re.S)
-    t = re.sub(r"`([^`]+)`", lambda m: f'<span style="font-family:Consolas,monospace;background:{theme.C["bg2"]};">&nbsp;{m.group(1)}&nbsp;</span>', t)
-    t = re.sub(r"(https?://[^\s<]+)", rf'<a style="color:{theme.C["accent"]}" href="\1">\1</a>', t)
-    return t.replace("\n", "<br>")
+    """Chat answers are shown with light formatting: bold, lists, steps, code, links (Frontend/GUI/markdown.py)."""
+    from Frontend.GUI.markdown import to_html
+    return to_html(text, theme.C)
 
 
 class Avatar(QLabel):

@@ -8,6 +8,8 @@ from pathlib import Path
 _tmp = tempfile.mkdtemp(prefix="jarvis_test_")
 os.environ["JARVIS_ENV"] = str(Path(_tmp) / ".env")
 os.environ["JARVIS_DATA"] = str(Path(_tmp) / "Data")
+os.environ["JARVIS_PICTURES"] = str(Path(_tmp) / "Pictures" / "Jarvis")
+os.environ["JARVIS_DOCUMENTS"] = str(Path(_tmp) / "Documents" / "Jarvis")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

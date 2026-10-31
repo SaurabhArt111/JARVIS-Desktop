@@ -301,7 +301,10 @@ class LocalAIPage(QWidget):
         grid.addLayout(self._setting("Keep in memory", self._combo("LocalKeepAliveMin", [("2", "2 min"), ("10", "10 min"), ("30", "30 min"), ("0", "Always")]), "Models unload after this long without use so they do not take memory."))
         card.body.addLayout(grid)
         roles = QHBoxLayout(); roles.setSpacing(18); roles.setAlignment(Qt.AlignTop)
-        roles.addLayout(self._setting("Conversation model (offline)", self._model_combo("smart"), "Which model talks with you when the cloud isn't used. Commands always use the Quick model."))
+        roles.addLayout(self._setting("Conversation model (offline)", self._model_combo("smart"), "Which model talks with you when the cloud isn't used."))
+        roles.addLayout(self._setting("Command reader", self._combo("CommandReader", [("auto", "Automatic"), ("quick", "Quick 0.5B · fastest"), ("balanced", "Balanced 1.5B · understands better")]),
+                                      "The model that reads every command. Automatic uses Balanced when it is installed and this PC has 6 GB of memory or more "
+                                      "(a second or two per command); every action is also checked against your own words before it runs."))
         card.body.addLayout(roles)
         row = QHBoxLayout()
         unload = QPushButton("Free memory now"); unload.setProperty("kind", "ghost"); unload.setCursor(Qt.PointingHandCursor)

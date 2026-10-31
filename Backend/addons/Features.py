@@ -6,7 +6,7 @@ updated or removed on its own from Settings > Local AI & Add-ons.
     local_ai   Jarvis' own offline AI           engine (CPU / Vulkan / CUDA for this PC) + the small fast model
     smart_ai   Smarter offline conversations    the bigger model recommended for this PC
     whisper    Offline speech recognition       whisper.cpp + a Whisper model
-    wake       Offline wake word                openwakeword (Python add-on; models come with it on first start)
+    wake       Offline wake word                three small ONNX models (3.7 MB) run by Jarvis itself - no Python add-on
     porcupine  Porcupine wake word              pvporcupine (Python add-on; needs a free access key)
 
 Automatic: on the very first start Jarvis downloads its own AI (engine + the Quick model) in the background - nothing to click. When an AI
@@ -122,7 +122,7 @@ def _build():
                 "Voice", {"STTEngine": "whisper"}, {"STTEngine": "google"}, lambda g: g("STTEngine", "google").lower() == "whisper", _whisper_ids, None, _after_audio),
         Feature("wake", "Offline wake word", "Listens for \"Jarvis\" with a tiny on-device model (very low power) instead of speech recognition.",
                 "Voice", {"WakeEngine": "openwakeword"}, {"WakeEngine": "auto"}, lambda g: g("WakeEngine", "auto").lower() == "openwakeword",
-                _pip_ids("pip:openwakeword"), None, _after_audio),
+                _pip_ids(WAKE_ID), None, _after_audio),
         Feature("porcupine", "Porcupine wake word", "Picovoice's wake word engine. Needs a free access key from picovoice.ai.",
                 "Voice", {"WakeEngine": "porcupine"}, {"WakeEngine": "auto"}, lambda g: g("WakeEngine", "auto").lower() == "porcupine",
                 _pip_ids("pip:pvporcupine"), lambda: "" if Config.get("PicovoiceAccessKey") else "Add your Picovoice access key in Settings > Voice first.", _after_audio),
@@ -143,11 +143,18 @@ def get(fid: str):
     return next((f for f in features() if f.id == fid), None)
 
 
+WAKE_ID = "wake:hey-jarvis"
+
+
 def register_addons():
-    """Python add-ons that can be installed on demand (source runs; the packaged app ships with them)."""
-    for cid, title, pkg, imp, mb, desc in (("pip:openwakeword", "OpenWakeWord", "openwakeword", "openwakeword", 60, "Tiny on-device wake word model."),
-                                          ("pip:pvporcupine", "Porcupine", "pvporcupine", "pvporcupine", 5, "Picovoice wake word engine.")):
-        C.manager.register(C.PipComponent(id=cid, title=title, group="Add-ons", kind="pip", description=desc, size_mb=mb, package=pkg, import_name=imp))
+    """Downloadable add-ons: the offline wake word models (run by Jarvis with ONNX Runtime, Backend/voice/OnnxWake.py) and the Porcupine
+    Python package (runs from source only)."""
+    from Backend.voice import OnnxWake
+    C.manager.register(C.FilesComponent(id=WAKE_ID, title="Offline wake word (Hey Jarvis)", group="Voice", kind="model", size_mb=4,
+                                        description="Three tiny models from the openWakeWord project that listen for \"Hey Jarvis\" on this PC.",
+                                        files=[(OnnxWake.RELEASE + f, f) for f in OnnxWake.FILES], meta={"version": "0.5.1"}))
+    C.manager.register(C.PipComponent(id="pip:pvporcupine", title="Porcupine", group="Add-ons", kind="pip", description="Picovoice wake word engine.",
+                                      size_mb=5, package="pvporcupine", import_name="pvporcupine"))
 
 
 register_addons()

@@ -313,6 +313,7 @@ class Engine(QObject):
         self.hub.pause(True)
         secret = self.dialog.waiting_secret()
         shown = "(PIN)" if secret else text
+        self._source = source
         try:
             self._set(THINKING)
             self.thinkingText.emit("Checking your PIN…" if secret else text)
@@ -409,6 +410,9 @@ class Engine(QObject):
 
     def _world(self):
         w = Context.block(self.scheduler, self.dialog)
+        spoken = getattr(self, "_source", "text") in ("voice", "wake")
+        w += ("\n(The user is SPEAKING: answer for the ear - plain, short sentences, no Markdown.)" if spoken else
+              "\n(The user TYPED this: light Markdown is fine when it makes the answer easier to read.)")
         if self._was_interrupted(20.0):
             w += "\n(The user just interrupted your last answer by speaking over you - respond to what they say now, don't repeat yourself.)"
         return w

@@ -475,7 +475,20 @@ def choose(role: str, messages=None, tools: bool = False):
         smart = None
     if smart is not None and fits(smart):
         smart = None
-    if role in ("decision", "background", "interpret", "fast") or (tools and looks_simple(messages)):
+    if role == "interpret":
+        # The command reader: the Quick model, or the Balanced 1.5B when it is installed and the PC has room - it understands requests
+        # clearly better (still about a second or two). CommandReader = quick | balanced | auto.
+        pref = Config.get("CommandReader", "auto").lower()
+        bal = find_model("qwen2.5-1.5b")
+        if pref != "quick" and bal is not None and model_file(bal.id) and not fits(bal):
+            try:
+                roomy = hardware().ram_gb >= 6
+            except Exception:
+                roomy = False
+            if pref == "balanced" or roomy:
+                return bal
+        return fast or smart
+    if role in ("decision", "background", "fast") or (tools and looks_simple(messages)):
         order = [fast, smart]
     else:
         order = [smart, fast]

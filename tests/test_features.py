@@ -180,12 +180,24 @@ def test_porcupine_needs_a_key_first(web):
     assert not ok and "access key" in msg and Config.get("WakeEngine", "auto") != "porcupine"
 
 
-def test_wake_feature_uses_the_pip_addon_and_never_pip_in_the_packaged_app(web, monkeypatch):
-    comp = C.manager.get("pip:openwakeword")
-    assert comp is not None and comp.group == "Add-ons"
-    monkeypatch.setattr(C.sys, "frozen", True, raising=False)
-    t = C.manager.install("pip:openwakeword", wait=True) if not comp.installed() else None
-    assert comp.installed() or (t and t.state == "error" and "packaged" in t.error)
+def test_wake_feature_downloads_its_three_small_models_instead_of_a_python_package(web):
+    from Backend.voice import OnnxWake
+    comp = C.manager.get(F.WAKE_ID)
+    assert comp is not None and isinstance(comp, C.FilesComponent) and C.manager.get("pip:openwakeword") is None
+    assert [n for _, n in comp.files] == list(OnnxWake.FILES) and all(u.startswith(OnnxWake.RELEASE) for u, _ in comp.files)
+    assert F.WAKE_ID in F.get("wake").components()
+
+
+def test_a_files_component_is_installed_only_when_every_file_arrived(web):
+    web.add("/w/a.onnx", b"A" * 100); web.add("/w/b.onnx", b"B" * 50)
+    comp = C.FilesComponent(id="test:files", title="Test files", group="Voice", kind="model", size_mb=1,
+                            files=[(web.base + "/w/a.onnx", "a.onnx"), (web.base + "/w/b.onnx", "b.onnx")])
+    C.manager.register(comp)
+    assert not comp.installed()
+    t = C.manager.install("test:files", wait=True)
+    assert t.state == "done" and comp.installed() and (comp.dir() / "b.onnx").read_bytes() == b"B" * 50
+    (comp.dir() / "a.onnx").unlink()
+    assert not comp.installed()
 
 
 def test_local_ai_feature_and_first_run_offer(web):
