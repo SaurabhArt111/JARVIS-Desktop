@@ -13,15 +13,19 @@ cloud **and local** AI with automatic fallback. Windows 10/11 is the primary tar
   on the Local AI page. You can `pip uninstall openwakeword scikit-learn scipy` if nothing else of yours needs them.
 * **Two ways to build `dist\JARVIS.exe`:**
   * `build_exe.bat` - runs PyInstaller with `JARVIS.spec` (one file, no console, icon, version info, resources). Recommended.
-  * `build_with_auto_py_to_exe.bat` - writes `auto-py-to-exe.json` with this folder's paths (`tools\autopytoexe_config.py`) and opens
+  * `build_with_auto_py_to_exe.bat` - writes `auto-py-to-exe.json` with this folder's paths (`python JARVIS.spec`) and opens
     auto-py-to-exe with every option already filled in; just press **Convert .py to .exe**. (Or in auto-py-to-exe: Settings > Configuration >
     Import Config From JSON File.) If you set it up by hand: One File, Window Based, icon `Frontend\Graphics\Jarvis.ico`, add the folders
-    `Frontend\Icons`, `Frontend\Graphics`, `Frontend\Voice`; Advanced: `--name JARVIS`, `--paths tools\pyi_preload`,
+    `Frontend\Icons`, `Frontend\Graphics`, `Frontend\Voice`; Advanced: `--name JARVIS`,
     `--exclude-module openwakeword` (and `sklearn`, `scipy`), `--version-file version_info.txt`.
 * **"Python" in Task Manager.** Run from source, Windows names the process after the program that runs it - `pythonw.exe`, described as
   "Python" (and a virtual environment shows two: its small launcher plus the real interpreter). Only the built `JARVIS.exe` can carry its own
   name and icon there. Inside Jarvis, its own window is now listed as **JARVIS** with the Jarvis icon (Displays page, window cards) instead
   of "Pythonw".
+* **A clean folder.** Only what Jarvis needs ships now: `main.py`, `Backend/`, `Frontend/`, the build files and this README. No `Data/`,
+  `Components/`, `tools/` or `tests/` - your data and downloads live in `%LOCALAPPDATA%\Jarvis` (created on the first start), and the
+  auto-py-to-exe settings come from `JARVIS.spec` itself. There is no `.env` in the folder either: settings and keys are in the hidden
+  `JarvisData\config.env` (add or change keys in Settings; `.env.example` lists them).
 * The built .exe is not code-signed, so Windows Smart App Control / SmartScreen may still warn about it the first time.
 
 ## What's new in v5.2 (understand, then act · your folders · better search)
@@ -127,7 +131,6 @@ Frontend/GUI/
   pages/         home, chat, productivity, localai, settings, control, device, skills, customize, designer
   island/        the Dynamic Island, its widgets and modules (deck + live activities)
   visuals/       orbs, glass, cards, image viewer, virtual chat list
-tests/           300+ tests (fake web server, fake llama-server, offscreen Qt)
 ```
 
 ## What's new in v4.4 (own offline AI engine, Productivity, add-on manager)
@@ -413,11 +416,7 @@ Logs: `%LOCALAPPDATA%\\Jarvis\\Data\\Logs\\jarvis.log` (settings: the hidden `%L
 * Audio ducking and the beat wave need `pycaw` + `comtypes` (Windows).
 
 ## Tests
-`python -m pytest tests` - 90+ tests run against a throw-away data folder (never your real settings): the agent loop with a scripted fake AI,
-tools, reminders, safety rules, ducking with fake audio sessions, image providers with mocked HTTP, every orb in every state on both themes, the
-island's behaviour (tap-to-chat, growth cap, collapse timing, history, voice switch, shapes) and the virtual chat list (scroll anchoring, search).
-Windows-only calls (media session, mixer, window management) can't run on other systems, so they are exercised through fakes; the code paths are
-guarded and log instead of crashing if a Windows API refuses.
+The automated tests (420+, against fakes - no real settings, audio or network) are kept out of this folder to keep it clean.
 
 ## Where things live
 See *Project layout* in the v5 notes at the top.
