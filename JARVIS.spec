@@ -49,6 +49,9 @@ else:                                                                    # run b
     ROOT = os.path.abspath(SPECPATH)
     datas = [(os.path.join(ROOT, "Frontend", d), os.path.join("Frontend", d)) for d in RESOURCES]
     binaries, hidden = [], []
+    # JARVIS Link (phone <-> PC): imported inside functions, so name them for PyInstaller
+    hidden += ["websockets.asyncio.server", "websockets.asyncio.client", "cryptography.hazmat.primitives.ciphers.aead",
+               "Backend.link.linkmanager", "Backend.link.host", "Backend.link.store", "Backend.link.discovery"]
     if HAS_PORCUPINE:
         d, b, h = collect_all("pvporcupine")
         datas += d; binaries += b; hidden += h

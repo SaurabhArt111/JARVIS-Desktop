@@ -25,7 +25,15 @@ from Frontend.GUI.widgets import Card, IconButton, Pill, Spinner, Switch
 VOICES = ["en-GB-RyanNeural", "en-GB-SoniaNeural", "en-US-GuyNeural", "en-US-JennyNeural", "en-US-AriaNeural", "en-IN-PrabhatNeural",
           "en-IN-NeerjaNeural", "en-AU-WilliamNeural", "en-CA-LiamNeural"]
 SECTIONS = [("general", "General", "user"), ("ai", "AI", "cpu"), ("voice", "Voice & microphone", "mic"), ("audio", "Audio ducking", "volume-2"),
-            ("images", "Images", "image"), ("island", "Island & browser", "maximize"), ("look", "Appearance", "sun"), ("safety", "Safety & data", "shield")]
+            ("images", "Images", "image"), ("island", "Island & browser", "maximize"), ("look", "Appearance", "sun"), ("brain", "Brain (memory)", "database"),
+            ("link", "Phone link", "smartphone"), ("safety", "Safety & data", "shield")]
+CLOUD_KEYS = (("GeminiAPIKey", "GeminiModel", "Google Gemini", "Free key at aistudio.google.com (Get API key). Model empty = the newest Flash model."),
+              ("CohereAPIKey", "CohereModel", "Cohere", "dashboard.cohere.com › API keys. Model empty = the best Command model your key can use."),
+              ("OpenRouterAPIKey", "OpenRouterModel", "OpenRouter", "openrouter.ai/keys - one key for hundreds of models. Model empty = openrouter/auto."),
+              ("MistralAPIKey", "MistralModel", "Mistral", "console.mistral.ai. Model empty = mistral-small-latest."),
+              ("DeepSeekAPIKey", "DeepSeekModel", "DeepSeek", "platform.deepseek.com. Model empty = deepseek-chat."),
+              ("CerebrasAPIKey", "CerebrasModel", "Cerebras", "cloud.cerebras.ai - very fast. Model empty = the best one listed."),
+              ("TogetherAPIKey", "TogetherModel", "Together AI", "api.together.xyz. Model empty = Llama 3.3 70B Turbo."))
 
 
 class Segmented(QWidget):
@@ -292,6 +300,14 @@ class SettingsPage(QWidget):
         self._add(oc, self._text("OpenAIModel", "Model", "Model name for that service."))
         self._add(oc, self._text("SerpAPIKey", "SerpAPI key", "Optional better web search. DuckDuckGo is used without it.", True))
 
+        mc = self._card("ai_more", "More cloud AI (optional)", None)
+        self._add(mc, self._combo("PreferredCloud", "Preferred cloud", "Which cloud answers first when several have keys. Auto = Groq, Gemini, Cohere, "
+                                  "OpenRouter, Mistral, DeepSeek, Cerebras, Together, then the OpenAI-compatible slot. If one fails, the next one answers.",
+                                  ["auto", "groq", "gemini", "cohere", "openrouter", "mistral", "deepseek", "cerebras", "together", "openai"]), divider=False)
+        for key, model_key, label, helptxt in CLOUD_KEYS:
+            self._add(mc, self._text(key, f"{label} key", helptxt, True))
+            self._add(mc, self._text(model_key, f"{label} model", "Optional. Leave empty for the automatic choice."))
+
         lc = self._card("ai_local", "Ollama (optional)", None)
         top = QHBoxLayout(); self.ollama_pill = Pill("Checking…", "muted"); self.ollama_spin = Spinner(16)
         top.addWidget(self.ollama_pill); top.addWidget(self.ollama_spin); top.addStretch()
@@ -444,6 +460,29 @@ class SettingsPage(QWidget):
         self._add(c, Row("Accent colour", "Buttons, highlights and the orb.", sw, "accent colour color"))
         self._add(c, self._seg("FontSize", "Text size", "Make everything a little smaller or larger.", list(theme.SIZES), live=True))
 
+        # ---------------- Brain (memory)
+        c = self._card("brain", "Brain (memory)", "database")
+        self._add(c, self._switch("BrainEnabled", "Long-term memory", "Jarvis remembers people, preferences, facts and learned commands as linked "
+                                  "Markdown notes (an Obsidian-compatible vault) and gives the AI a short, relevant summary with every request.", True), divider=False)
+        self._add(c, self._switch("BrainDailyLog", "Daily log", "Write one line per request into today's note (Daily/2026-11-28.md), so you can ask "
+                                  "\"what did I do yesterday?\". PINs are never logged.", True))
+        self._add(c, self._switch("BrainAutoLearn", "Learn from conversations (AI)", "After a conversation the AI may pick out up to three durable facts "
+                                  "and save them. Uses one extra AI call. Off = only what you ask Jarvis to remember is stored.", False))
+        self._add(c, self._combo("BrainPromptChars", "Memory sent to the AI", "How many characters of memory each request carries. Small local models "
+                                 "work best with 600-900.", ["600", "900", "1500", "2500"]))
+        self._add(c, self._text("BrainPath", "Vault folder", "Empty = Data\\Brain in Jarvis' data folder. Point it at an Obsidian vault folder to share it.", ph="(default)"))
+
+        # ---------------- Phone link
+        c = self._card("link", "Phone link (JARVIS Link)", "smartphone")
+        self._add(c, self._switch("LinkEnabled", "Connect with JARVIS on your phone", "Pair your phone on the Devices page. On the same Wi-Fi they talk "
+                                  "directly; elsewhere through your relay (below). Needs a restart after switching.", True), divider=False)
+        self._add(c, self._text("LinkRelayURL", "Relay address", "Optional. Your JARVIS Relay, e.g. wss://relay.example.com/ws (or ws://192.168.1.20:8787/ws "
+                                "while testing). Used only when the phone is not on the same network.", ph="(not set)"))
+        self._add(c, self._text("LinkRelayToken", "Relay token", "Only if your relay was started with RELAY_TOKEN. The same value goes into the phone.", True))
+        self._add(c, self._switch("LinkClipboardSync", "Send what I copy to the phone", "Text you copy on the PC appears on the phone's clipboard.", True))
+        self._add(c, self._switch("LinkMirrorNotifications", "Show phone notifications", "When the phone allows it, its notifications appear on the island.", True))
+        self._add(c, self._switch("LinkAutoAcceptFiles", "Accept files from the phone", "Files shared from the phone are saved in Downloads\\JARVIS.", True))
+
         # ---------------- Safety
         c = self._card("safety", "Safety & data", "shield")
         msg = QLabel("Deleting is permanently switched off. Jarvis cannot delete, erase, uninstall or clear files, folders, apps, history or data - "
@@ -565,7 +604,7 @@ class SettingsPage(QWidget):
             TextToSpeech.speak("Testing audio ducking. Other sound should drop while I speak, then come back.")
         threading.Thread(target=work, daemon=True).start()
 
-    SECRET_KEYS = ("GroqAPIKey", "OpenAIAPIKey", "SerpAPIKey", "HuggingFaceAPIKey", "PollinationsAPIKey", "PORCUPINE_ACCESS_KEY")
+    SECRET_KEYS = ("GroqAPIKey", "OpenAIAPIKey", "SerpAPIKey", "HuggingFaceAPIKey", "PollinationsAPIKey", "PORCUPINE_ACCESS_KEY", "LinkRelayToken") + tuple(k for k, *_ in CLOUD_KEYS)
 
     def _export_settings(self):
         import json
@@ -641,7 +680,7 @@ class SettingsPage(QWidget):
             from Frontend.GUI.island.modules import ALL
             if any(k.startswith("IslandMod_") for k in data):
                 data["IslandModules"] = ",".join(k for k, _, _ in ALL if data.pop(f"IslandMod_{k}", "Off") == "On") or "today"
-            for k in ("GroqAPIKey", "OpenAIAPIKey", "SerpAPIKey", "HuggingFaceAPIKey", "PORCUPINE_ACCESS_KEY", "ModelName"):
+            for k in ("GroqAPIKey", "OpenAIAPIKey", "SerpAPIKey", "HuggingFaceAPIKey", "PORCUPINE_ACCESS_KEY", "ModelName") + tuple(x for row in CLOUD_KEYS for x in row[:2]):
                 if k in data:
                     data[k] = LLM.clean_secret(data[k]) if k.endswith(("Key", "KEY")) or k.endswith("Model") or k == "ModelName" else data[k]
             if data.get("WakeWords") and not [w for w in data["WakeWords"].split(",") if w.strip()]:
@@ -656,6 +695,14 @@ class SettingsPage(QWidget):
             for p in LLM.PROVIDERS.values():
                 p.reset()
             Health.reset_cooldown()
+            try:
+                from Backend import brain, link
+                if before.get("BrainPath", "") != data.get("BrainPath", before.get("BrainPath", "")):
+                    brain.reset()
+                if link.manager() is not None:
+                    link.manager().refresh_relays()
+            except Exception:
+                log.debug("applying brain/link settings failed", exc_info=True)
             theme.apply(data.get("ThemeMode", "System"), data.get("Accent", "Blue"), data.get("FontSize", "Medium"))
             self._dirty = False
             self.dirty_bar.hide()

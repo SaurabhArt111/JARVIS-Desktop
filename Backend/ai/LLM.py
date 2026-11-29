@@ -3,7 +3,10 @@
 
     builtin   Jarvis' own AI on this PC (Backend/ai/LocalLLM.py) - the default, offline, private
     groq      fast cloud AI (free key at console.groq.com)
-    openai    any OpenAI-compatible cloud (OpenAI, OpenRouter, Gemini's OpenAI endpoint, LM Studio ...): base URL + key + model
+    gemini    Google AI (Gemini) - free key at aistudio.google.com, through Google's OpenAI-compatible endpoint
+    cohere    Cohere Command models (Chat API v2) - dashboard.cohere.com
+    openrouter / mistral / deepseek / cerebras / together   more clouds, each with its own key (OpenAI-compatible APIs)
+    openai    any OpenAI-compatible cloud (OpenAI, LM Studio, a self-hosted server ...): base URL + key + model
     ollama    used only when Ollama is already running on this PC - nothing to set up
 
 Where a request goes is decided by order(): AIMode local / cloud / auto. In auto, commands and background work stay on the PC, and conversation
@@ -49,7 +52,9 @@ class LLMError(Exception):
         self.user_message, self.kind, self.provider, self.status = user_message, kind, provider, status
 
 
-NAMES = {"groq": "Groq", "ollama": "Ollama (local)", "openai": "OpenAI-compatible", "builtin": "Jarvis AI (on this PC)"}
+NAMES = {"groq": "Groq", "ollama": "Ollama (local)", "openai": "OpenAI-compatible", "builtin": "Jarvis AI (on this PC)", "cohere": "Cohere",
+         "gemini": "Google Gemini", "openrouter": "OpenRouter", "mistral": "Mistral", "deepseek": "DeepSeek", "cerebras": "Cerebras",
+         "together": "Together AI"}
 _NON_CHAT = re.compile(r"whisper|tts|guard|embed|playai|orpheus|safeguard|compound|rerank|moderation|vision-preview|"
                        r"classify|summarize|arabic|translate|reasoning|vision", re.I)
 
@@ -578,7 +583,246 @@ class Builtin(Provider):
         return AIMessage(text, calls)
 
 
-PROVIDERS = {p.name: p for p in (Builtin(), Groq(), OpenAI(), Ollama())}
+class OpenAICompat(Provider):
+    """A cloud with an OpenAI-compatible Chat Completions API and its own key slot (Gemini, OpenRouter, Mistral, DeepSeek, Cerebras, Together).
+    Models: the one set in Settings, else the best one the service lists (GET /models), else the preset default."""
+    name, base, key_name, model_name, default_model, pref = "", "", "", "", "", ()
+
+    def key(self):
+        return clean_secret(Config.get(self.key_name))
+
+    def configured_model(self):
+        return clean_secret(Config.get(self.model_name, "")) or ""
+
+    def rank(self, m, role):
+        for i, rx in enumerate(self.pref):
+            if re.search(rx, m, re.I):
+                return i
+        return 50
+
+    def _hdr(self):
+        h = {"Authorization": f"Bearer {self.key()}"}
+        if self.name == "openrouter":
+            h.update({"HTTP-Referer": "https://github.com/jarvis-assistant", "X-Title": "JARVIS"})
+        return h
+
+    def _list_models(self):
+        r = requests.get(self.base + "/models", headers=self._hdr(), timeout=8)
+        if r.status_code != 200:
+            _raise_http(self.name, r)
+        out = []
+        for m in r.json().get("data", []):
+            mid = str(m.get("id", ""))
+            out.append(mid[len("models/"):] if mid.startswith("models/") else mid)
+        return [m for m in out if m and not re.search(r"embed|image|tts|audio|live|transcri|aqa|imagen|veo|learnlm|robotics", m, re.I)]
+
+    def candidates(self, role):
+        out = super().candidates(role)
+        if self.default_model and self.default_model not in out and self._bad.get(self.default_model, 0) < time.time():
+            out.append(self.default_model)
+        return out[:4]
+
+    def chat(self, messages, temperature, max_tokens, timeout, role):
+        last = None
+        for model in self.candidates(role) or [self.default_model]:
+            try:
+                r = requests.post(self.base + "/chat/completions", headers=self._hdr(), timeout=timeout,
+                                  json={"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens})
+            except requests.RequestException as e:
+                raise _net_error(self.name, e)
+            if r.status_code == 200:
+                text = _strip_think(((r.json().get("choices") or [{}])[0].get("message") or {}).get("content"))
+                if text:
+                    _tls.model = model
+                    return text
+                last = LLMError(f"{NAMES[self.name]} returned an empty answer.", "error", self.name)
+                continue
+            try:
+                _raise_http(self.name, r, model)
+            except LLMError as e:
+                last = e
+                if e.kind == "model" or (r.status_code == 400 and "model" in _err_message(r).lower()):
+                    self.mark_bad(model)
+                    continue
+                raise
+        raise last or LLMError(f"{NAMES[self.name]} did not answer.", "error", self.name)
+
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role, force=False):
+        last = None
+        for model in self.candidates(role) or [self.default_model]:
+            try:
+                msg = _openai_tools_request(self.name, self.base, self._hdr(), model, messages, tools, temperature, max_tokens, timeout, None, force)
+                _tls.model = model
+                return msg
+            except LLMError as e:
+                last = e
+                if e.kind == "model":
+                    self.mark_bad(model, 900)
+                    continue
+                raise
+        raise last or LLMError(f"{NAMES[self.name]} did not answer.", "error", self.name)
+
+
+class Gemini(OpenAICompat):
+    name, base, key_name, model_name = "gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GeminiAPIKey", "GeminiModel"
+    default_model = "gemini-2.5-flash"
+    pref = (r"flash(?!.*lite)(?!.*preview)", r"flash", r"pro(?!.*preview)", r"pro", r"gemma")
+
+    def rank(self, m, role):
+        base = super().rank(m, role)
+        v = re.search(r"gemini-(\d+(?:\.\d+)?)", m)
+        newer = -float(v.group(1)) if v else 0.0            # newest version first inside the same rank
+        return base * 100 + newer
+
+
+class OpenRouter(OpenAICompat):
+    name, base, key_name, model_name = "openrouter", "https://openrouter.ai/api/v1", "OpenRouterAPIKey", "OpenRouterModel"
+    default_model = "openrouter/auto"
+
+    def _list_models(self):                   # hundreds of models: rely on the configured one or the auto router
+        return []
+
+
+class Mistral(OpenAICompat):
+    name, base, key_name, model_name = "mistral", "https://api.mistral.ai/v1", "MistralAPIKey", "MistralModel"
+    default_model = "mistral-small-latest"
+    pref = (r"mistral-small-latest", r"mistral-medium-latest", r"mistral-large-latest", r"ministral")
+
+
+class DeepSeek(OpenAICompat):
+    name, base, key_name, model_name = "deepseek", "https://api.deepseek.com/v1", "DeepSeekAPIKey", "DeepSeekModel"
+    default_model = "deepseek-chat"
+    pref = (r"deepseek-chat", r"deepseek")
+
+
+class Cerebras(OpenAICompat):
+    name, base, key_name, model_name = "cerebras", "https://api.cerebras.ai/v1", "CerebrasAPIKey", "CerebrasModel"
+    default_model = ""
+    pref = (r"gpt-oss-120b", r"llama-3\.3-70b", r"qwen", r"llama")
+
+
+class Together(OpenAICompat):
+    name, base, key_name, model_name = "together", "https://api.together.xyz/v1", "TogetherAPIKey", "TogetherModel"
+    default_model = "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+
+    def _list_models(self):
+        return []
+
+
+class Cohere(Provider):
+    """Cohere's Chat API v2 (Command models), with tool calling. Same behaviour as JARVIS Android's CohereProvider."""
+    name = "cohere"
+    base = "https://api.cohere.com"
+    PREF = (r"command-a-plus", r"command-a-\d", r"command-r-plus", r"command-r-\d", r"command-r7b", r"command")
+    TOOL_MODELS = ("command-a-plus-05-2026", "command-a-03-2025", "command-r-plus-08-2024", "command-r7b-12-2024")
+    NO_TOOLS = re.compile(r"aya|c4ai|vision|translate|reasoning|embed|rerank|classify|summarize|transcribe|north", re.I)
+
+    def key(self):
+        return clean_secret(Config.get("CohereAPIKey"))
+
+    def configured_model(self):
+        return clean_secret(Config.get("CohereModel", ""))
+
+    def rank(self, m, role):
+        for i, rx in enumerate(self.PREF):
+            if re.search(rx, m):
+                return i
+        return 50
+
+    def _hdr(self):
+        return {"Authorization": f"Bearer {self.key()}", "X-Client-Name": "jarvis-desktop"}
+
+    def _list_models(self):
+        r = requests.get(self.base + "/v1/models?endpoint=chat&page_size=100", headers=self._hdr(), timeout=8)
+        if r.status_code != 200:
+            _raise_http("cohere", r)
+        return [m.get("name", "") for m in r.json().get("models", []) if m.get("name")]
+
+    def _cands(self, role, tools):
+        c = self.candidates(role) or list(self.TOOL_MODELS)
+        if tools:
+            cfg = self.configured_model()
+            c = [m for m in ([cfg] if cfg else []) + c + list(self.TOOL_MODELS) if m and not self.NO_TOOLS.search(m)]
+        out = []
+        for m in c:
+            if m not in out and self._bad.get(m, 0) < time.time():
+                out.append(m)
+        return out[:4] or list(self.TOOL_MODELS[:1])
+
+    @staticmethod
+    def _text(msg):
+        return _strip_think("".join(part.get("text", "") for part in (msg.get("content") or []) if isinstance(part, dict)))
+
+    @staticmethod
+    def _wire(messages):
+        out = []
+        for m in messages:
+            if m["role"] == "assistant" and m.get("tool_calls"):
+                out.append({"role": "assistant", "tool_plan": (m.get("content") or "").strip() or "Calling the tools I need.", "tool_calls": m["tool_calls"]})
+            elif m["role"] == "tool":
+                out.append({"role": "tool", "tool_call_id": m.get("tool_call_id", ""), "content": m.get("content", "")})
+            else:
+                out.append({"role": m["role"], "content": m.get("content") or ""})
+        return out
+
+    def _post(self, body, timeout):
+        try:
+            return requests.post(self.base + "/v2/chat", headers=self._hdr(), json=body, timeout=timeout)
+        except requests.RequestException as e:
+            raise _net_error("cohere", e)
+
+    def chat(self, messages, temperature, max_tokens, timeout, role):
+        last = None
+        for model in self._cands(role, False):
+            r = self._post({"model": model, "messages": self._wire(messages), "temperature": temperature, "max_tokens": max_tokens}, timeout)
+            if r.status_code == 200:
+                text = self._text(r.json().get("message") or {})
+                if text:
+                    _tls.model = model
+                    return text
+                last = LLMError("Cohere returned an empty answer.", "error", "cohere")
+                continue
+            try:
+                _raise_http("cohere", r, model)
+            except LLMError as e:
+                last = e
+                if e.kind == "model":
+                    self.mark_bad(model)
+                    continue
+                raise
+        raise last or LLMError("Cohere did not answer.", "error", "cohere")
+
+    def chat_tools(self, messages, tools, temperature, max_tokens, timeout, role, force=False):
+        last = None
+        for model in self._cands(role, True):
+            body = {"model": model, "messages": self._wire(messages), "tools": tools, "temperature": temperature, "max_tokens": max_tokens}
+            if force:
+                body["tool_choice"] = "REQUIRED"
+            r = self._post(body, timeout)
+            if r.status_code == 200:
+                msg = r.json().get("message") or {}
+                calls, text = _calls_from_openai(msg), self._text(msg)
+                if calls or text:
+                    _tls.model = model
+                    return AIMessage(text, calls, msg.get("tool_plan", "") or "")
+                last = LLMError("Cohere returned an empty answer.", "error", "cohere")
+                continue
+            if r.status_code == 400 and "tool" in _err_message(r).lower():
+                self.mark_bad(model, 3600)
+                last = LLMError(f"Cohere model {model} can't use tools.", "model", "cohere", 400)
+                continue
+            try:
+                _raise_http("cohere", r, model)
+            except LLMError as e:
+                last = e
+                if e.kind == "model":
+                    self.mark_bad(model)
+                    continue
+                raise
+        raise last or LLMError("Cohere did not answer.", "error", "cohere")
+
+
+PROVIDERS = {p.name: p for p in (Builtin(), Groq(), Gemini(), Cohere(), OpenRouter(), Mistral(), DeepSeek(), Cerebras(), Together(), OpenAI(), Ollama())}
 _COOLDOWN = {"auth": 600, "access": 600, "quota": 1800, "rate": 45, "network": 20, "model": 120}
 _LOCAL = ("builtin", "ollama")
 
@@ -608,7 +852,13 @@ def online(force=False) -> bool:
     return ok
 
 
-CLOUD = ("groq", "openai")
+CLOUD = ("groq", "gemini", "cohere", "openrouter", "mistral", "deepseek", "cerebras", "together", "openai")
+
+
+def cloud_order():
+    """Cloud providers best first; the PreferredCloud setting (Settings > AI) moves one to the front."""
+    pref = Config.get("PreferredCloud", "auto").strip().lower()
+    return ([pref] if pref in CLOUD else []) + [c for c in CLOUD if c != pref]
 
 
 def cloud_ready() -> bool:
@@ -626,7 +876,7 @@ def order(role="chat", simple=False):
     auto   -> commands, background work and short requests on this PC (quick, private); conversation in the cloud when online, this PC otherwise.
     `simple` = a short command ('open chrome'): the small built-in model is quicker than any round trip to the cloud."""
     local = list(_LOCAL)
-    cloud = list(CLOUD)
+    cloud = cloud_order()
     m = mode()
     if m == "local":
         return local

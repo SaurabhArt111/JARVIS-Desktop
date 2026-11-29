@@ -1,7 +1,29 @@
-# JARVIS / NULL - Voice & Text Desktop Assistant (v5.3)
+# JARVIS / NULL - Voice & Text Desktop Assistant (v5.4)
 
 Calm light/dark interface, a Siri-style **Dynamic Island**, voice + text control, multi-display window management,
 cloud **and local** AI with automatic fallback. Windows 10/11 is the primary target.
+
+## What's new in v5.4 (the Brain · your phone · more AI)
+
+* **Brain (sidebar › Brain).** Long-term memory as an **Obsidian-compatible vault** of linked Markdown notes in `Data\Brain` (or any folder you pick in
+  Settings › Brain, for example an existing Obsidian vault). Rules write the memory, not the model, so it works offline and with the Quick model:
+  "Rahul is my brother", "my favourite colour is blue", "Rahul lives in Pune", "when I say movie mode, set volume to 30 and open Netflix".
+  "What do you know about Rahul?" is answered from the notes. "Call my brother" becomes "call Rahul". Every AI request carries a short MEMORY summary
+  (Settings › Brain › *Memory sent to the AI*). A Daily note logs one line per request. The page has search, an editor, links and backlinks, a graph view
+  and "Open in Obsidian". Formats and rules: `../docs/BRAIN.md`.
+* **Phone (sidebar › Phone).** Pair JARVIS on Android with a 6-digit PIN (same Wi-Fi). After that they find each other by themselves: directly on the
+  same network, through your **JARVIS Relay** elsewhere (`../JARVIS-Relay`, Settings › Phone link › Relay address).
+  * "call Mom", "text Priya I'm late", "ring my phone", "turn on the flashlight" and "... on my phone" are **handed to the phone**. The phone hands you
+    "snap Chrome left", "type ...", "lock my laptop".
+  * Clipboard to the phone (automatic), from the phone, files both ways (`Downloads\JARVIS`), contacts, the phone's battery, phone notifications on the
+    island (opt-in), find my phone, and "Run on phone".
+  * Everything is end-to-end encrypted (SPAKE2 PIN pairing, AES-256-GCM). Allow Jarvis on **private networks** when Windows asks (TCP 47800, UDP 47801).
+    Protocol: `../docs/LINK_PROTOCOL.md`.
+* **More cloud AI.** **Google Gemini**, **Cohere** (back), **OpenRouter**, **Mistral**, **DeepSeek**, **Cerebras** and **Together AI**, each with its own
+  key in Settings › AI › More cloud AI, plus *Preferred cloud*. Fallback across all of them is automatic, as before.
+* **Tests.** `pip install pytest`, then `python -m pytest tests` (memory rules, the link over real sockets, the relay path, and a live check against the
+  Android code). `tests/` is not part of the .exe.
+* New packages: `websockets`, `cryptography` (in requirements.txt).
 
 ## What's new in v5.3 (one-file .exe that builds, JARVIS instead of Python)
 

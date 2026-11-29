@@ -133,6 +133,11 @@ class Runtime(QObject):
         Apps.warm()                                   # index installed apps in the background
 
         self.engine = Engine()
+        try:
+            from Backend import link
+            link.start(self.engine)                   # JARVIS Link: the paired phone (LAN first, relay as fallback)
+        except Exception:
+            log.exception("JARVIS Link did not start")
         self.win = MainWindow(self.engine)
         self.island = DynamicIsland(self.engine)
         self._hk = []

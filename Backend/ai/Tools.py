@@ -914,7 +914,8 @@ def t_image(args, ctx) -> Outcome:
 
 _PAGES = {"productivity": "productivity", "tasks": "productivity", "to-do": "productivity", "todo": "productivity", "planner": "productivity", "reminders": "productivity",
           "notes": "productivity", "schedule": "productivity", "timers": "productivity", "local ai": "localai", "ai": "localai", "models": "localai", "add-ons": "localai",
-          "addons": "localai", "home": "home", "chat": "chat", "displays": "control", "windows": "control", "control": "control", "device": "device", "commands": "skills",
+          "addons": "localai", "home": "home", "chat": "chat", "brain": "brain", "memory": "brain", "notes vault": "brain", "obsidian": "brain",
+          "phone": "phone", "mobile": "phone", "link": "phone", "devices": "phone", "pairing": "phone", "displays": "control", "windows": "control", "control": "control", "device": "device", "commands": "skills",
           "skills": "skills", "customize": "customize", "customise": "customize", "settings": "settings"}
 
 
@@ -1018,7 +1019,7 @@ SCHEMAS = [
     _t("keyboard", "Type text, press a key/shortcut or scroll in the window that has focus. Refused inside terminals.",
        {"action": _s("type | press | hotkey | scroll"), "text": _s("Text, key (enter, f5), shortcut (ctrl+t) or up/down")}, ["action"]),
     _t("calculate", "Exact arithmetic. Use for any maths with numbers.", {"expression": _s("e.g. 15% of 240, (12+5)*3")}, ["expression"]),
-    _t("jarvis", "Control Jarvis itself: goto_page (home, chat, displays, device, commands, customize, settings); mic_on/mic_off; mute_voice/unmute_voice; "
+    _t("jarvis", "Control Jarvis itself: goto_page (home, chat, brain, phone, displays, device, commands, customize, settings); mic_on/mic_off; mute_voice/unmute_voice; "
        "ai_mode (auto|cloud|local); startup_on/startup_off (start Jarvis with Windows); show_widget (music, calendar, system, weather) to display a widget on the island.",
        {"action": _s("goto_page | mic_on | mic_off | mute_voice | unmute_voice | ai_mode | startup_on | startup_off | show_widget"), "value": _s("Page, mode or widget name")}, ["action"]),
 ]

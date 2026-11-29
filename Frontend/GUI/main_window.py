@@ -16,6 +16,8 @@ from Frontend.GUI.pages.control import ControlPage
 from Frontend.GUI.pages.device import DevicePage
 from Frontend.GUI.pages.customize import CustomizePage
 from Frontend.GUI.pages.home import HomePage
+from Frontend.GUI.pages.brain import BrainPage
+from Frontend.GUI.pages.phone import PhonePage
 from Frontend.GUI.pages.localai import LocalAIPage
 from Frontend.GUI.pages.productivity import ProductivityPage
 from Frontend.GUI.pages.settings import SettingsPage
@@ -26,6 +28,8 @@ from Frontend.GUI.idle import gate
 PAGES = [("home", "Home", "home", "Home\nYour dashboard: system status, quick actions and activity."),
          ("chat", "Chat", "message-circle", "Chat\nTalk or type to Jarvis and see the whole conversation."),
          ("productivity", "Planner", "check-square", "Productivity\nTasks, reminders, notes, timers and your schedule - view, edit and delete them."),
+         ("brain", "Brain", "database", "Brain\nJarvis' long-term memory: people, preferences, facts and learned commands as linked notes (opens in Obsidian too)."),
+         ("phone", "Phone", "smartphone", "Phone\nPair JARVIS on your phone with a PIN: hand over calls, share clipboard, files and contacts."),
          ("localai", "Local AI", "zap", "Local AI & add-ons\nJarvis' own offline AI, speech recognition and everything it downloads - install, update or remove."),
          ("control", "Displays", "monitor", "Displays & windows\nSee every window on every display. Drag to move, click to control."),
          ("device", "Device", "cpu", "Device\nYour computer's full configuration."),
@@ -34,10 +38,11 @@ PAGES = [("home", "Home", "home", "Home\nYour dashboard: system status, quick ac
          ("settings", "Settings", "settings", "Settings\nAI, voice, microphone, island, browser and theme.")]
 
 KEYS = [p[0] for p in PAGES]
-GROUPS = [("Assistant", ["home", "chat", "productivity"]), ("Your PC", ["control", "device", "skills"]), ("AI", ["localai"]), ("Personalise", ["customize", "settings"])]
-TILE = {"home": "#0A84FF", "chat": "#30D158", "productivity": "#FF9F0A", "localai": "#BF5AF2", "control": "#64D2FF", "device": "#8E8E93", "skills": "#5E5CE6",
+GROUPS = [("Assistant", ["home", "chat", "productivity", "brain"]), ("Devices", ["phone", "control", "device", "skills"]), ("AI", ["localai"]),
+          ("Personalise", ["customize", "settings"])]
+TILE = {"home": "#0A84FF", "chat": "#30D158", "productivity": "#FF9F0A", "brain": "#FFD60A", "phone": "#32ADE6", "localai": "#BF5AF2", "control": "#64D2FF", "device": "#8E8E93", "skills": "#5E5CE6",
         "customize": "#FF375F", "settings": "#8E8E93"}
-VERSION = "5.3"
+VERSION = "5.4"
 SETTINGS_I = KEYS.index("settings")
 
 
@@ -276,8 +281,9 @@ class MainWindow(QMainWindow):
         self.home, self.chat, self.control = HomePage(e), ChatPage(e), ControlPage(e)
         self.device, self.skills, self.customize = DevicePage(e), SkillsPage(), CustomizePage(e)
         self.productivity = ProductivityPage(e)
+        self.brain, self.phone = BrainPage(e), PhonePage(e)
         self.localai = LocalAIPage(e)
-        for pg in (self.home, self.chat, self.productivity, self.localai, self.control, self.device, self.skills, self.customize):
+        for pg in (self.home, self.chat, self.productivity, self.brain, self.phone, self.localai, self.control, self.device, self.skills, self.customize):
             self.stack.addWidget(pg)
         if getattr(self, "settings", None) is not None:
             self.stack.addWidget(self.settings)
@@ -294,6 +300,9 @@ class MainWindow(QMainWindow):
         self.productivity.toast.connect(self.toasts.show_toast)
         self.localai.toast.connect(self.toasts.show_toast)
         self.device.toast.connect(self.toasts.show_toast)
+        self.brain.toast.connect(self.toasts.show_toast)
+        self.phone.toast.connect(self.toasts.show_toast)
+        self.phone.goSettings.connect(lambda: (self.go(SETTINGS_I), self.settings._goto("link")))
         self.device.goSettings.connect(lambda: (self.go(SETTINGS_I), self.settings._goto("ai")))
         self.home.set_state(self.engine.state)
         self.chat.on_mic(self.engine.hub.state)

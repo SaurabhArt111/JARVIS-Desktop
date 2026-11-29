@@ -1,5 +1,8 @@
 # Core
 PyQt5>=5.15
+# JARVIS Link (phone <-> PC): WebSocket server/client + AES-GCM / key derivation
+websockets>=13
+cryptography>=41
 python-dotenv
 psutil
 numpy

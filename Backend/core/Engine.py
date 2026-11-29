@@ -7,6 +7,8 @@ the full agent. If no AI can be reached at all, the offline phrase parser (Backe
 Voice: Jarvis can be interrupted while speaking (barge-in, see Backend/voice/Audio.py) and keeps listening for a moment after it answers, so a
 conversation flows without repeating the wake word.
 Every turn is written to the shared memory (Backend.ai.Chatbot); the UI only talks to this object through Qt signals.
+Long-term memory (Backend.brain) answers and stores facts, runs learned commands and expands "my brother" to a name before the brain thinks;
+JARVIS Link (Backend.link) hands requests that belong on the phone ("call Mom", "... on my phone") to it and runs the phone's requests here.
 """
 import random
 import re
@@ -17,6 +19,8 @@ from concurrent.futures import ThreadPoolExecutor
 from PyQt5.QtCore import QObject, pyqtSignal
 
 from Backend.ai import Agent, Brain, Chatbot, LLM, Skills
+from Backend import brain as Mem          # long-term memory: the Obsidian-style vault (docs/BRAIN.md)
+from Backend import link as Link          # JARVIS Link: the paired phone (docs/LINK_PROTOCOL.md)
 from Backend.voice import Audio, Ducking, TextToSpeech
 from Backend.system import Automation, Organizer
 from Backend.core import Config, Context, Greeting, Health, Safety, Util
@@ -341,6 +345,8 @@ class Engine(QObject):
                 Chatbot.remember_turn(shown, result.text)          # one shared memory for the router AND the chat AI (never a PIN)
                 if result.kind == "action" and result.ok:
                     self.dialog.note_action(result.text[:140].rstrip("."))
+                if Mem.enabled():
+                    self._pool.submit(self._after_turn, shown, result.text, bool(secret), result.kind)
             self._deliver(result, source)
             bg = result.extra.get("background")                      # work that finishes later and reports its real outcome (messages ...)
             if callable(bg):
@@ -379,7 +385,7 @@ class Engine(QObject):
         self.thinkingText.emit("Cleaning temporary files…")
         return TempClean.run()
 
-    def _process(self, text) -> Result:
+    def _process(self, text, remote=False, depth=0) -> Result:
         if Safety.is_temp_cleanup_request(text):                    # the one kind of clean-up that is allowed (user's temp folder only, nothing in use)
             return self._clean_temp()
         if Safety.is_delete_request(text):
@@ -388,13 +394,94 @@ class Engine(QObject):
             answered = self.dialog.resume(Util.strip_wake(text), self)
             if answered is not None:
                 return answered
-        return self._think(text)
+        clean = Util.strip_wake(text) or text
+        pre, clean = self._memory_and_link(clean, remote, depth)
+        if pre is not None:
+            return pre
+        return self._think(clean)
+
+    # ------------------------------------------------------------ memory + phone
+    def _memory_and_link(self, clean, remote=False, depth=0):
+        """(Result or None, text to think about). Memory statements and questions are answered from the vault (no AI needed), a learned
+        command runs its steps, "my brother" becomes the name the vault knows, and requests that belong on the phone are handed to it."""
+        if Mem.enabled():
+            b = Mem.get()
+            cap = b.capture(clean)
+            if cap is not None:
+                if cap.actions.get("set_username"):
+                    Config.save({"Username": cap.actions["set_username"]})
+                icon = {"refused": "shield", "answer": "database", "command": "zap"}.get(cap.kind, "database")
+                return Result(cap.reply, ok=cap.kind != "refused", icon=icon, kind="chat" if cap.kind == "answer" else "action"), clean
+            hit = b.command_for(clean) if depth == 0 else None
+            if hit:
+                note, steps = hit
+                parts, ok = [], True
+                for step in steps:
+                    self.thinkingText.emit(f"{note.title}: {step}")
+                    r = self._process(step, remote, depth + 1)
+                    ok = ok and r.ok
+                    if r.text.strip():
+                        parts.append(r.text.strip() if r.text.strip()[-1] in ".!?" else r.text.strip() + ".")
+                return Result(f"{note.title}: " + " ".join(parts), ok=ok, icon="zap", kind="action"), clean
+            clean = b.expand(clean)
+        m = Link.manager()
+        if m is not None and not remote and m.store.peers():
+            r = Link.route(clean)
+            if r.target == "phone":
+                if r.tool:
+                    res = m.tool_on_phone(r.tool)
+                else:
+                    self.thinkingText.emit("Handing over to your phone…")
+                    res = m.run_on_phone(r.text, origin=getattr(self, "_source", "text"))
+                ok = bool(res.get("ok"))
+                text = (res.get("text") or "").strip() or ("Done on your phone." if ok else "Your phone couldn't do that.")
+                if ok and not text.lower().startswith(("on your phone", "your phone")):
+                    text = f"On your phone: {text}"
+                return Result(text, ok=ok, icon="smartphone" if ok else "alert-triangle", kind="action" if ok else "error"), clean
+            if r.target == "local" and r.reason == "explicit":
+                clean = r.text
+        return None, clean
+
+    def _after_turn(self, user_text, reply, private, kind):
+        """Today's Daily note gets one line per request; optionally the AI picks durable facts out of a conversation."""
+        try:
+            b = Mem.get()
+            if Config.flag("BrainDailyLog", True):
+                b.log(user_text, reply, device="desktop", private=private)
+            if not private and kind == "chat" and Config.flag("BrainAutoLearn", False) and LLM.configured():
+                b.learn(user_text, reply, lambda msgs: LLM.chat(msgs, temperature=0.2, max_tokens=300, role="background"))
+        except Exception:
+            log.debug("after-turn memory work failed", exc_info=True)
+
+    def run_remote(self, text, peer_name="phone", speak=False) -> Result:
+        """A request handed over by the paired phone through JARVIS Link. Same pipeline (safety, memory, tools), never handed back."""
+        text = (text or "").strip()
+        self.userSaid.emit(f"{text}  · from {peer_name}", "remote")
+        prev = getattr(self, "_source", "text")
+        self._source = "remote"
+        try:
+            result = self._process(text, remote=True)
+        except LLM.LLMError as e:
+            result = Result.error(e.user_message, icon="key")
+        except Exception:
+            log.exception("a request from %s failed", peer_name)
+            result = Result.error("Something went wrong on the PC while doing that.")
+        finally:
+            self._source = prev
+        if result.kind != "error":
+            Chatbot.remember_turn(f"(from {peer_name}) {text}", result.text)
+        self.activity.emit(result.icon, f"From {peer_name}: {result.text}"[:90], result.ok)
+        self.assistantSaid.emit(result)
+        bg = result.extra.get("background")
+        if callable(bg):
+            threading.Thread(target=bg, args=(self.announce,), daemon=True, name="background-task").start()
+        return result
 
     def _think(self, text) -> Result:
         """The brain answers. No AI reachable at all -> the offline phrase parser still runs simple commands."""
         clean = Util.strip_wake(text) or text
         try:
-            result = Brain.think(clean, self, on_step=lambda label, name: self.thinkingText.emit(label), world=self._world())
+            result = Brain.think(clean, self, on_step=lambda label, name: self.thinkingText.emit(label), world=self._world(clean))
         except LLM.LLMError as e:
             log.info("no AI available (%s): %s - trying the offline command parser", e.kind, e.user_message)
             local = Skills.run_local(clean, self)
@@ -408,8 +495,18 @@ class Engine(QObject):
             result.extra["expect_reply"] = True                      # the AI asked something: listen for the answer without the wake word
         return result
 
-    def _world(self):
+    def _world(self, text=""):
         w = Context.block(self.scheduler, self.dialog)
+        if text and Mem.enabled():
+            try:
+                mem = Mem.get().recall(text, int(Config.get("BrainPromptChars", "900") or 900))
+            except ValueError:
+                mem = Mem.get().recall(text)
+            if mem:
+                w += "\n\n" + mem
+        m = Link.manager()
+        if m is not None and m.phone_connected():
+            w += "\n(The user's phone is connected through JARVIS Link: calls, SMS and anything said 'on my phone' are handed to it automatically.)"
         spoken = getattr(self, "_source", "text") in ("voice", "wake")
         w += ("\n(The user is SPEAKING: answer for the ear - plain, short sentences, no Markdown.)" if spoken else
               "\n(The user TYPED this: light Markdown is fine when it makes the answer easier to read.)")
@@ -442,6 +539,10 @@ class Engine(QObject):
         self._set(IDLE)
 
     def shutdown(self):
+        try:
+            Link.stop()
+        except Exception:
+            pass
         try:
             self._watcher.stop()
             self.hub.stop()
